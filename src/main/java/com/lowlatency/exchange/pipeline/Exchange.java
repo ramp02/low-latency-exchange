@@ -81,15 +81,28 @@ public final class Exchange implements AutoCloseable {
      */
     public Exchange(ExchangeConfig config, IntFunction<ExecutionListener> listenerFactory, LongSupplier clock,
                     BatchHook batchHook) {
+        this(config, listenerFactory, clock, batchHook, AuditListenerFactory.NONE);
+    }
+
+    /**
+     * @param auditListeners listeners that also see events replayed during recovery, together with
+     *                       each command's journal sequence and timestamp (for example a trade ledger)
+     */
+    public Exchange(ExchangeConfig config, IntFunction<ExecutionListener> listenerFactory, LongSupplier clock,
+                    BatchHook batchHook, AuditListenerFactory auditListeners) {
         this.config = config;
         this.clock = clock;
         this.batchHook = batchHook;
         List<Instrument> instruments = config.instruments();
+        CommandContext context = new CommandContext();
         this.listeners = new GatedListener[instruments.size()];
+        ExecutionListener[] downstream = new ExecutionListener[instruments.size()];
         for (Instrument instrument : instruments) {
-            listeners[instrument.symbolId()] = new GatedListener(listenerFactory.apply(instrument.symbolId()));
+            int id = instrument.symbolId();
+            listeners[id] = new GatedListener(listenerFactory.apply(id));
+            downstream[id] = new TeeListener(auditListeners.create(id, context), listeners[id]);
         }
-        this.applier = new CommandApplier(instruments, id -> listeners[id]);
+        this.applier = new CommandApplier(instruments, id -> downstream[id], context);
         this.engines = applier.engines;
     }
 

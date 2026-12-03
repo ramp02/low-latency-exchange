@@ -62,7 +62,7 @@
   main {
     display: grid; gap: 12px; padding: 12px 16px 16px;
     grid-template-columns: minmax(0, 1fr) 340px;
-    grid-template-areas: "stats stats" "chart book" "depth tape";
+    grid-template-areas: "stats stats" "chart book" "depth tape" "leaders leaders";
   }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
   .panel h2 {
@@ -97,6 +97,21 @@
   .ladder tr.empty td { color: var(--faint); }
 
   .tape { grid-area: tape; display: flex; flex-direction: column; }
+  .leaders { grid-area: leaders; }
+  .leaders[hidden] { display: none; }
+  .board { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .board th { color: var(--faint); font-weight: 500; font-size: 10px; text-transform: uppercase; letter-spacing: 0.6px;
+    padding: 8px 12px; text-align: right; border-bottom: 1px solid var(--line); }
+  .board td { padding: 6px 12px; text-align: right; border-bottom: 1px solid var(--line); }
+  .board tr:last-child td { border-bottom: 0; }
+  .board th:nth-child(-n+2), .board td:nth-child(-n+2) { text-align: left; }
+  .board td.rank { color: var(--muted); width: 36px; }
+  .board td.who b { font-weight: 600; }
+  .board td.who span { color: var(--faint); margin-left: 8px; font-size: 11px; }
+  .pnlbar { position: relative; height: 8px; width: 160px; margin-left: auto; background: var(--panel-2); border-radius: 4px; }
+  .pnlbar i { position: absolute; top: 0; bottom: 0; border-radius: 4px; }
+  .pnlbar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--faint); }
+  .scroll-x { overflow-x: auto; }
   .tape .rows { overflow: hidden; height: 186px; }
   .trade { display: grid; grid-template-columns: 1fr 1fr 1fr; padding: 2.5px 12px; font-size: 12px; }
   .trade span:nth-child(2), .trade span:nth-child(3) { text-align: right; }
@@ -109,7 +124,8 @@
   footer { padding: 0 16px 14px; color: var(--faint); font-size: 11px; display: flex; gap: 18px; flex-wrap: wrap; }
 
   @media (max-width: 900px) {
-    main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "stats" "chart" "book" "depth" "tape"; }
+    main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "stats" "chart" "book" "depth" "tape" "leaders"; }
+    .pnlbar { width: 80px; }
     .chart canvas { height: 300px; }
     .status { margin-left: 0; width: 100%; }
   }
@@ -153,6 +169,16 @@
       <span>Time</span><span>Price</span><span>Size</span>
     </div>
     <div class="rows" id="tape"></div>
+  </section>
+
+  <section class="panel leaders" id="leadersPanel" hidden>
+    <h2><span>Leaderboard</span><span class="muted" id="leadersInfo">P&amp;L marked to last trade, from the SQL trade ledger</span></h2>
+    <div class="scroll-x">
+      <table class="board">
+        <thead><tr><th>#</th><th>Participant</th><th>P&amp;L</th><th></th><th>Volume</th><th>Fills</th><th>Exposure</th></tr></thead>
+        <tbody id="board"></tbody>
+      </table>
+    </div>
   </section>
 </main>
 
@@ -272,6 +298,37 @@
     } catch (_) { /* server restarting */ }
   }
   setInterval(pollServerStats, 2000);
+
+  async function pollLeaderboard() {
+    const panel = document.getElementById("leadersPanel");
+    try {
+      const r = await fetch("/api/leaderboard?limit=15", { cache: "no-store" });
+      if (!r.ok) { panel.hidden = true; return; }
+      const rows = (await r.json()).leaderboard;
+      panel.hidden = rows.length === 0;
+      const scale = Math.max(1, ...rows.map(x => Math.abs(x.pnl)));
+      const money = v => (v / Math.pow(10, model.decimals)).toLocaleString("en-US",
+        { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const body = document.getElementById("board");
+      body.innerHTML = "";
+      for (const row of rows) {
+        const tr = document.createElement("tr");
+        const cls = row.pnl > 0 ? "up" : row.pnl < 0 ? "down" : "muted";
+        const w = Math.abs(row.pnl) / scale * 50;
+        const bar = row.pnl >= 0
+          ? `left:50%;width:${w}%;background:var(--up)`
+          : `right:50%;width:${w}%;background:var(--down)`;
+        tr.innerHTML = `<td class="rank num">${row.rank}</td><td class="who"><b></b><span class="num">#${row.client}</span></td>` +
+          `<td class="num ${cls}">${row.pnl > 0 ? "+" : ""}${money(row.pnl)}</td>` +
+          `<td><div class="pnlbar"><i style="${bar}"></i></div></td>` +
+          `<td class="num">${qty(row.volume)}</td><td class="num">${qty(row.fills)}</td>` +
+          `<td class="num muted">${money(row.exposure)}</td>`;
+        tr.querySelector("b").textContent = row.name;
+        body.appendChild(tr);
+      }
+    } catch (_) { /* server restarting */ }
+  }
+  setInterval(pollLeaderboard, 2000);
 
   // ------------------------------------------------------------------ formatting
   const px = ticks => (ticks / Math.pow(10, model.decimals)).toFixed(model.decimals);
@@ -561,6 +618,7 @@
 
   render();
   pollServerStats();
+  pollLeaderboard();
   connect();
 })();
 </script>

@@ -2,11 +2,13 @@
 
 An electronic stock exchange built from scratch in Java: a single-threaded, allocation-free
 matching engine behind an LMAX Disruptor pipeline, a write-ahead journal for crash recovery,
-pre-trade risk checks, a Netty TCP gateway speaking a compact binary protocol, and a live market
-data feed with a web dashboard.
+pre-trade risk checks, a Netty TCP gateway speaking a compact binary protocol, a live market
+data feed with a web dashboard, a SQL trade ledger, and a population of Python trading bots that
+compete on a live P&L leaderboard.
 
-> **Status:** Stage 4 of 6 complete: matching engine, journal and recovery, risk checks, TCP gateway,
-> market data and dashboard. Next: Python trading bots, a leaderboard and a SQL trade ledger.
+> **Status:** Stage 5 of 6 complete: matching engine, journal and recovery, risk checks, TCP gateway,
+> market data and dashboard, trade ledger, trading bots and leaderboard. Next: JMH benchmarks and
+> latency histograms.
 
 ![Live dashboard](docs/dashboard.png)
 
@@ -36,6 +38,27 @@ data feed with a web dashboard.
 - Conflation: one book snapshot per symbol per matching batch, however many orders the batch held
 - Web dashboard (no frameworks, no CDN): candlestick and volume chart, order book ladder with depth bars, depth chart, trade tape
 - REST endpoints: `/api/symbols`, `/api/book/{id}`, `/api/stats`
+
+**Trade ledger (SQL)**
+- Every trade written to SQLite (`trades`), with both client IDs and the journal sequence and timestamp of the order that caused it
+- Per-client positions, cash and volume kept up to date with `INSERT ... ON CONFLICT DO UPDATE` in the same transaction as each trade
+- Leaderboard query: CTEs, a join to each symbol's last trade price, and `RANK()` as a window function
+- Derived from the journal, never the other way round: delete the database and the next start rebuilds it exactly
+- Endpoints: `/api/leaderboard`, `/api/trades?client=ID`, `/api/ledger/symbols`
+
+**Trading bots (Python, standard library only)**
+- [Client library](bots/tradingbots): binary protocol, order and position tracking, and a hand-written WebSocket client for market data
+- Five strategies trading three symbols at once:
+
+  | Bot | Idea |
+  |---|---|
+  | Market maker | Quotes both sides around a smoothed price, skews quotes against its inventory, earns the spread |
+  | Fundamental | Sees a hidden "fair value" random walk; trades when the market is far enough from it |
+  | Momentum | EMA crossover on trade prices; follows trends |
+  | Mean reversion | Z-score of the price against its recent average; fades large moves |
+  | Noise | Random orders, like the uninformed flow in real markets |
+
+- `run_bots.py` starts 12 of them, each with its own TCP session, and checks at the end that every bot's own fill count matches the ledger and that P&L sums to zero across participants
 
 **Durability**
 - Write-ahead journal with CRC32C per record, group commit and optional fsync
@@ -70,6 +93,11 @@ data feed with a web dashboard.
       |
       v
  MarketDataServer (Netty HTTP + WebSocket)   snapshot on connect, then one batched frame every 50 ms
+      +
+ TradeLedger      also sees trades replayed during recovery; skips what it already has
+      |  next(): back-pressure instead of dropping, a ledger must be complete
+      v
+ [ ledger ring buffer ] -> writer thread: one SQLite transaction per batch (trades + positions)
 ```
 
 Inside each matching engine:
@@ -93,13 +121,16 @@ Inside each matching engine:
 | **Mass cancel journaled before the session is released** | A client that reconnects can never have new orders sequenced ahead of the cancel of its old ones. |
 | **Market data never back-pressures matching** | Trading must not slow down because a browser is slow. A separate ring with `tryNext()` means the worst case is a dropped update, and a dropped book snapshot is retried at the next batch end. |
 | **Conflate books, push on a timer** | A busy book changes thousands of times a second; a screen needs about 20 frames. Snapshotting once per batch and pushing every 50 ms keeps the feed cheap at any load. |
+| **Ledger back-pressures, market data drops** | A dashboard that skips a frame is fine; a ledger missing a trade is wrong. So the ledger blocks if it ever falls a whole ring (64k trades) behind, which batched SQLite inserts never let happen in practice. |
+| **Ledger derived from the journal** | The journal is the single source of truth. The ledger listens to replay too and skips trade IDs it already has, so a crash, a lost database or a schema change just means rebuilding it. |
+| **Positions maintained incrementally** | The leaderboard reads a small `positions` table instead of scanning every trade. A test re-aggregates all trades in SQL and checks the two always agree. |
 | **Prices are `long` ticks** | Floating-point prices cause rounding errors, which is unacceptable for money. |
 | **Array of price levels indexed by tick** | Finding a price level is one array access, rather than an O(log n) tree lookup. |
 | **Intrusive doubly linked lists + object pool** | O(1) cancel and no garbage on the hot path, so no GC pauses spiking latency. |
 
 ## Testing
 
-**638 tests**, all passing:
+**647 Java tests and 32 Python tests**, all passing, run on every push by GitHub Actions:
 
 - **Matching engine (444):** every rule and edge case, plus 300 randomised differential runs
   (600,000 requests) against a deliberately simple
@@ -115,6 +146,13 @@ Inside each matching engine:
 - **Market data (16):** candles, stats, tape and JSON output; a full ring dropping updates without
   blocking and then recovering; conflation; recovered books published on restart without replaying
   old trades; and end to end: orders in over TCP, trades and books out over a real WebSocket and HTTP
+- **Ledger (9):** P&L, ranks and positions checked against hand calculations; 5,000 random orders with
+  positions re-aggregated from the trades table in SQL; restarts that add nothing twice; a deleted
+  database rebuilt row for row from the journal; HTTP endpoints and input validation
+- **Python (32):** protocol bytes against the spec, framing, the WebSocket client (RFC test vector,
+  fragments, pings), order tracking, each strategy's decisions, and a live test that runs the real
+  server jar, trades with all 12 bots, kills the server, restarts it, deletes the ledger, restarts
+  again, and checks the leaderboard is identical each time
 
 ## Build and run
 
@@ -123,12 +161,15 @@ Requires JDK 21 or newer.
 ```bash
 ./mvnw test                                # run the tests (mvnw.cmd on Windows)
 ./mvnw package -DskipTests                 # build target/exchange-server.jar
-java -jar target/exchange-server.jar 9000 journal 8080
+java -jar target/exchange-server.jar 9000 journal 8080 ledger.db
+python bots/run_bots.py --seconds 120     # in a second terminal: 12 bots trade for two minutes
 ```
 
-The server takes orders on port 9000 with three symbols (0 = ALPHA, 1 = BETA, 2 = GAMMA) and serves
-the dashboard at http://localhost:8080. Restart it with the same journal directory and every book
-comes back as it was.
+The server takes orders on port 9000 with three symbols (0 = ALPHA, 1 = BETA, 2 = GAMMA), serves
+the dashboard and leaderboard at http://localhost:8080 and keeps the trade ledger in `ledger.db`.
+Restart it with the same journal directory and every book comes back as it was.
+
+Python tests: `python -m unittest discover -s bots/tests -t bots` (the live test needs the jar built).
 
 Minimal Python client:
 
@@ -148,5 +189,5 @@ s.sendall(struct.pack(">Hbqibbbqqq", 40, 2, 1, 0, 0, 0, 0, 100, 0, 10))    # buy
 | 2 | Sequencer, write-ahead journal, crash recovery, deterministic replay | ✅ |
 | 3 | TCP gateway, binary protocol, pre-trade risk, self-trade prevention | ✅ |
 | 4 | Market data feed + live web dashboard | ✅ |
-| 5 | Python trading bots + leaderboard; SQL trade ledger | |
+| 5 | Python trading bots + leaderboard; SQL trade ledger | ✅ |
 | 6 | JMH benchmarks, latency histograms, demo | |

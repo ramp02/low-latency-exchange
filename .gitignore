@@ -5,3 +5,9 @@ target/
 *.iml
 .vscode/
 .DS_Store
+__pycache__/
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+journal/

@@ -1,6 +1,7 @@
 package com.lowlatency.exchange.marketdata;
 
 import com.lowlatency.exchange.core.Side;
+import com.lowlatency.exchange.util.Json;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -174,7 +175,7 @@ public final class MarketDataState {
             if (i > 0) {
                 b.append(',');
             }
-            b.append("{\"id\":").append(i).append(",\"name\":\"").append(escape(symbols.get(i))).append("\"}");
+            b.append("{\"id\":").append(i).append(",\"name\":").append(Json.quote(symbols.get(i))).append('}');
         }
         return b.append("]}").toString();
     }
@@ -259,21 +260,6 @@ public final class MarketDataState {
                     .append(",\"vwap\":").append(Math.round((double) s.notional / s.volume * 100) / 100.0);
         }
         return b.append('}').toString();
-    }
-
-    private static String escape(String text) {
-        StringBuilder b = new StringBuilder(text.length());
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '"' || c == '\\') {
-                b.append('\\').append(c);
-            } else if (c < 0x20) {
-                b.append(String.format("\\u%04x", (int) c));
-            } else {
-                b.append(c);
-            }
-        }
-        return b.toString();
     }
 
     // ------------------------------------------------------------------ per-symbol state

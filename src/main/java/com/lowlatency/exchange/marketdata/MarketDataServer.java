@@ -37,7 +37,9 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
@@ -67,6 +69,7 @@ public final class MarketDataServer implements AutoCloseable {
     private final ChannelGroup clients = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
     /** Orders "snapshot then join" against broadcasts, so a new client never sees an older update after its snapshot. */
     private final Object broadcastLock = new Object();
+    private final Map<String, ApiRoute> routes = new LinkedHashMap<>();
 
     private EventLoopGroup acceptor;
     private EventLoopGroup workers;
@@ -78,6 +81,14 @@ public final class MarketDataServer implements AutoCloseable {
         this.droppedCounter = droppedCounter;
         this.requestedPort = port;
         this.dashboard = loadResource("/web/index.html");
+    }
+
+    /**
+     * Adds an endpoint. A path ending in "/" matches every path under it. Call before {@link #start()}.
+     */
+    public MarketDataServer route(String path, ApiRoute route) {
+        routes.put(path, route);
+        return this;
     }
 
     public void start() throws InterruptedException {
@@ -185,11 +196,24 @@ public final class MarketDataServer implements AutoCloseable {
                 respond(ctx, request, HttpResponseStatus.BAD_REQUEST, "text/plain", bytes("bad request"));
                 return;
             }
+            QueryStringDecoder uri = new QueryStringDecoder(request.uri());
+            String path = uri.path();
+            ApiRoute route = findRoute(path);
+            if (route != null) {
+                ApiRoute.Response response;
+                try {
+                    response = route.handle(request.method().name(), path, uri.parameters());
+                } catch (Exception e) {
+                    response = ApiRoute.Response.error(500, String.valueOf(e.getMessage()));
+                }
+                respond(ctx, request, HttpResponseStatus.valueOf(response.status()), "application/json",
+                        bytes(response.json()));
+                return;
+            }
             if (request.method() != HttpMethod.GET) {
                 respond(ctx, request, HttpResponseStatus.METHOD_NOT_ALLOWED, "text/plain", bytes("GET only"));
                 return;
             }
-            String path = new QueryStringDecoder(request.uri()).path();
             if (path.equals("/") || path.equals("/index.html")) {
                 respond(ctx, request, HttpResponseStatus.OK, "text/html; charset=utf-8", dashboard);
             } else if (path.equals("/api/symbols")) {
@@ -207,6 +231,19 @@ public final class MarketDataServer implements AutoCloseable {
             } else {
                 respond(ctx, request, HttpResponseStatus.NOT_FOUND, "text/plain", bytes("not found"));
             }
+        }
+
+        private ApiRoute findRoute(String path) {
+            ApiRoute exact = routes.get(path);
+            if (exact != null) {
+                return exact;
+            }
+            for (Map.Entry<String, ApiRoute> e : routes.entrySet()) {
+                if (e.getKey().endsWith("/") && path.startsWith(e.getKey())) {
+                    return e.getValue();
+                }
+            }
+            return null;
         }
 
         private int parseSymbol(String text) {

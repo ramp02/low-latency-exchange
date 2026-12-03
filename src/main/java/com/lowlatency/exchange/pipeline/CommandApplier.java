@@ -20,11 +20,18 @@ final class CommandApplier {
     final MatchingEngine[] engines;
     final RiskTracker[] risk;
     private final ExecutionListener[] outputs;
+    private final CommandContext context;
+
+    CommandApplier(List<Instrument> instruments, IntFunction<ExecutionListener> downstream) {
+        this(instruments, downstream, new CommandContext());
+    }
 
     /**
      * @param downstream per symbol, where events go after the risk tracker has seen them
+     * @param context    updated with each command's sequence and timestamp before it is applied
      */
-    CommandApplier(List<Instrument> instruments, IntFunction<ExecutionListener> downstream) {
+    CommandApplier(List<Instrument> instruments, IntFunction<ExecutionListener> downstream, CommandContext context) {
+        this.context = context;
         int n = instruments.size();
         engines = new MatchingEngine[n];
         risk = new RiskTracker[n];
@@ -39,6 +46,7 @@ final class CommandApplier {
     }
 
     void apply(Command command) {
+        context.set(command.sequence, command.timestampMillis);
         if (command.type == CommandType.CANCEL_ALL) {
             for (MatchingEngine engine : engines) {
                 engine.cancelAll(command.clientId);

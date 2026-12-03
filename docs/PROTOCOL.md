@@ -166,3 +166,14 @@ queued, and the next book message brings it back in line.
 
 HTTP endpoints return the same JSON: `GET /api/symbols`, `GET /api/book/{symbolId}`, and
 `GET /api/stats` (stats for every symbol plus `droppedUpdates` and `clients`).
+
+## Trade ledger (HTTP)
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/leaderboard?limit=20` | `leaderboard: [{rank, client, name, pnl, exposure, volume, fills}]`, P&L marked to each symbol's last trade |
+| `GET /api/trades?client=7&limit=50` | that client's fills, newest first: `{symbol, id, time, side, price, qty, liquidity}` |
+| `GET /api/ledger/symbols` | per symbol: `trades`, `volume`, `notional`, `buyVolume`, and once traded `vwap`, `low`, `high` |
+| `POST /api/participants?id=7&name=MM-1` | sets the name shown on the leaderboard (1 to 32 printable characters) |
+
+Money values (`pnl`, `exposure`, `notional`) are ticks x quantity, so divide by 10^`decimals` like prices.
