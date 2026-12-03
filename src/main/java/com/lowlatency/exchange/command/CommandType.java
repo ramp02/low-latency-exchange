@@ -4,9 +4,11 @@ package com.lowlatency.exchange.command;
 public enum CommandType {
     NEW_ORDER((byte) 1),
     CANCEL((byte) 2),
-    MODIFY((byte) 3);
+    MODIFY((byte) 3),
+    /** Cancel every order a client has, on every symbol (used for cancel-on-disconnect). */
+    CANCEL_ALL((byte) 4);
 
-    private static final CommandType[] BY_CODE = new CommandType[4];
+    private static final CommandType[] BY_CODE = new CommandType[5];
 
     static {
         for (CommandType type : values()) {

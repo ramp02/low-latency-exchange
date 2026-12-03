@@ -23,9 +23,9 @@ final class GatedListener implements ExecutionListener {
     }
 
     @Override
-    public void onAccepted(long orderId, Side side, OrderType type, long price, long quantity) {
+    public void onAccepted(long orderId, long clientId, Side side, OrderType type, long price, long quantity) {
         if (open) {
-            delegate.onAccepted(orderId, side, type, price, quantity);
+            delegate.onAccepted(orderId, clientId, side, type, price, quantity);
         }
     }
 

@@ -7,19 +7,22 @@ import java.util.List;
 /**
  * A deliberately naive order book: plain lists, re-sorted on every step. It is far too slow for
  * production but simple enough to be obviously correct, so it serves as the "oracle" that the fast
- * engine is checked against. Supports limit (GTC/IOC/FOK), market, cancel and modify.
+ * engine is checked against. Supports limit (GTC/IOC/FOK), market, cancel, modify and optional
+ * self-trade prevention (cancel resting).
  */
 final class ReferenceOrderBook {
 
     static final class Resting {
         final long id;
+        final long clientId;
         final Side side;
         long price;
         long remaining;
         long sequence;
 
-        Resting(long id, Side side, long price, long remaining, long sequence) {
+        Resting(long id, long clientId, Side side, long price, long remaining, long sequence) {
             this.id = id;
+            this.clientId = clientId;
             this.side = side;
             this.price = price;
             this.remaining = remaining;
@@ -30,13 +33,22 @@ final class ReferenceOrderBook {
     record Fill(long takerId, long makerId, long price, long quantity) {
     }
 
+    private final boolean selfTradePrevention;
     private final List<Resting> bids = new ArrayList<>();
     private final List<Resting> asks = new ArrayList<>();
     final List<Fill> fills = new ArrayList<>();
     private long sequence;
 
-    void submit(long id, Side side, boolean market, TimeInForce tif, long price, long quantity) {
-        Resting taker = new Resting(id, side, price, quantity, ++sequence);
+    ReferenceOrderBook(boolean selfTradePrevention) {
+        this.selfTradePrevention = selfTradePrevention;
+    }
+
+    ReferenceOrderBook() {
+        this(false);
+    }
+
+    void submit(long id, long clientId, Side side, boolean market, TimeInForce tif, long price, long quantity) {
+        Resting taker = new Resting(id, clientId, side, price, quantity, ++sequence);
         if (tif == TimeInForce.FOK && available(taker, market) < quantity) {
             return;
         }
@@ -44,6 +56,10 @@ final class ReferenceOrderBook {
         if (taker.remaining > 0 && !market && tif == TimeInForce.GTC) {
             own(side).add(taker);
         }
+    }
+
+    void submit(long id, Side side, boolean market, TimeInForce tif, long price, long quantity) {
+        submit(id, 1, side, market, tif, price, quantity);
     }
 
     void cancel(long id) {
@@ -73,7 +89,7 @@ final class ReferenceOrderBook {
     /** Resting orders in the order they would be filled: best price first, then earliest. */
     List<OrderView> snapshot(Side side) {
         return sorted(own(side), side).stream()
-                .map(r -> new OrderView(r.id, 0, r.price, r.remaining))
+                .map(r -> new OrderView(r.id, r.clientId, r.price, r.remaining))
                 .toList();
     }
 
@@ -93,6 +109,10 @@ final class ReferenceOrderBook {
             if (!market && !crosses(taker, maker.price)) {
                 return;
             }
+            if (selfTradePrevention && maker.clientId == taker.clientId) {
+                opposite.remove(maker);
+                continue;
+            }
             long quantity = Math.min(taker.remaining, maker.remaining);
             taker.remaining -= quantity;
             maker.remaining -= quantity;
@@ -106,6 +126,7 @@ final class ReferenceOrderBook {
     private long available(Resting taker, boolean market) {
         return own(taker.side.opposite()).stream()
                 .filter(r -> market || crosses(taker, r.price))
+                .filter(r -> !selfTradePrevention || r.clientId != taker.clientId)
                 .mapToLong(r -> r.remaining)
                 .sum();
     }

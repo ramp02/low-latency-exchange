@@ -4,6 +4,7 @@ import org.agrona.collections.Long2ObjectHashMap;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -17,6 +18,10 @@ import java.util.TreeMap;
  *
  * <p>Prices are long integers counted in ticks, never floating point, so there is no rounding error.
  * Trades always execute at the resting (maker) order's price.
+ *
+ * <p>With self-trade prevention on, an incoming order never trades with a resting order from the
+ * same client: the resting order is cancelled instead ("cancel resting", as on major exchanges) and
+ * matching continues.
  */
 public final class MatchingEngine {
     /** Returned by price queries when there is no price (empty side, or no trade yet). */
@@ -29,6 +34,8 @@ public final class MatchingEngine {
     private final BookSide asks;
     private final OrderPool pool;
     private final ExecutionListener listener;
+    private final boolean selfTradePrevention;
+    private long[] massCancelScratch = new long[64];
 
     /** Every live order (resting or a pending stop), by order ID. Primitive keys: no boxing. */
     private final Long2ObjectHashMap<Order> activeOrders = new Long2ObjectHashMap<>();
@@ -50,6 +57,7 @@ public final class MatchingEngine {
         this.asks = new BookSide(Side.SELL, minPrice, maxPrice);
         this.pool = new OrderPool(config.orderPoolCapacity());
         this.listener = listener;
+        this.selfTradePrevention = config.selfTradePrevention();
     }
 
     // ------------------------------------------------------------------ requests
@@ -93,7 +101,7 @@ public final class MatchingEngine {
                 type.isStop() ? stopPrice : 0,
                 quantity, ++sequence);
         activeOrders.put(orderId, order);
-        listener.onAccepted(orderId, side, type, order.price, quantity);
+        listener.onAccepted(orderId, clientId, side, type, order.price, quantity);
 
         if (type.isStop()) {
             if (!isTriggered(order)) {
@@ -104,6 +112,32 @@ public final class MatchingEngine {
         }
         execute(order);
         processTriggeredStops();
+    }
+
+    /**
+     * Cancels every resting order and pending stop belonging to one client (mass cancel), in
+     * ascending order-ID order so the result is identical on replay. Used for cancel-on-disconnect.
+     */
+    public void cancelAll(long clientId) {
+        int count = 0;
+        for (Order order : activeOrders.values()) {
+            if (order.clientId == clientId) {
+                if (count == massCancelScratch.length) {
+                    massCancelScratch = Arrays.copyOf(massCancelScratch, count * 2);
+                }
+                massCancelScratch[count++] = order.orderId;
+            }
+        }
+        Arrays.sort(massCancelScratch, 0, count);
+        for (int i = 0; i < count; i++) {
+            Order order = activeOrders.get(massCancelScratch[i]);
+            if (order.pendingStop) {
+                unparkStop(order);
+            } else {
+                sideOf(order.side).remove(order);
+            }
+            finish(order, CancelReason.MASS_CANCEL);
+        }
     }
 
     /** Cancels a resting order or a pending stop. */
@@ -196,6 +230,11 @@ public final class MatchingEngine {
             }
             while (taker.remaining > 0 && !level.isEmpty()) {
                 Order maker = level.head;
+                if (selfTradePrevention && maker.clientId == taker.clientId) {
+                    opposite.remove(maker);
+                    finish(maker, CancelReason.SELF_TRADE_PREVENTION);
+                    continue;
+                }
                 long quantity = Math.min(taker.remaining, maker.remaining);
                 taker.remaining -= quantity;
                 taker.filled += quantity;
@@ -221,12 +260,23 @@ public final class MatchingEngine {
             if (!order.isMarket() && !crosses(order, level.price)) {
                 return false;
             }
-            needed -= level.totalQuantity;
+            needed -= selfTradePrevention ? quantityFromOthers(level, order.clientId) : level.totalQuantity;
             if (needed <= 0) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** With self-trade prevention, a client's own resting orders would be cancelled, not filled. */
+    private static long quantityFromOthers(PriceLevel level, long clientId) {
+        long total = 0;
+        for (Order o = level.head; o != null; o = o.next) {
+            if (o.clientId != clientId) {
+                total += o.remaining;
+            }
+        }
+        return total;
     }
 
     private static boolean crosses(Order taker, long restingPrice) {

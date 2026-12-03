@@ -107,7 +107,7 @@ class MatchingEngineTest extends EngineTestSupport {
         @Test
         void acceptedOrderEmitsAcceptedEvent() {
             buy(1, 100, 10);
-            assertEquals(List.of(new Accepted(1, Side.BUY, OrderType.LIMIT, 100, 10)), events.events);
+            assertEquals(List.of(new Accepted(1, 1, Side.BUY, OrderType.LIMIT, 100, 10)), events.events);
         }
     }
 

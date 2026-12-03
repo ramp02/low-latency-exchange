@@ -59,8 +59,8 @@ class ExchangeTest {
         public ExecutionListener apply(int symbolId) {
             return new ExecutionListener() {
                 @Override
-                public void onAccepted(long orderId, Side side, OrderType type, long price, long quantity) {
-                    events.add(symbolId + " accepted " + orderId + " " + side + " " + type + " " + price + " " + quantity);
+                public void onAccepted(long orderId, long clientId, Side side, OrderType type, long price, long quantity) {
+                    events.add(symbolId + " accepted " + orderId + " c" + clientId + " " + side + " " + type + " " + price + " " + quantity);
                 }
 
                 @Override

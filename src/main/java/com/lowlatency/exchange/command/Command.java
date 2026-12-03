@@ -56,6 +56,14 @@ public final class Command {
         this.quantity = newQuantity;
     }
 
+    public void setCancelAll(long clientId) {
+        clear();
+        this.type = CommandType.CANCEL_ALL;
+        this.symbolId = 0;
+        this.orderId = 0;
+        this.clientId = clientId;
+    }
+
     public void copyFrom(Command other) {
         type = other.type;
         symbolId = other.symbolId;
@@ -88,6 +96,7 @@ public final class Command {
                     sequence, symbolId, orderId, clientId, side, orderType, timeInForce, price, stopPrice, quantity);
             case CANCEL -> "#%d CANCEL sym=%d id=%d".formatted(sequence, symbolId, orderId);
             case MODIFY -> "#%d MODIFY sym=%d id=%d price=%d qty=%d".formatted(sequence, symbolId, orderId, price, quantity);
+            case CANCEL_ALL -> "#%d CANCEL_ALL client=%d".formatted(sequence, clientId);
         };
     }
 }

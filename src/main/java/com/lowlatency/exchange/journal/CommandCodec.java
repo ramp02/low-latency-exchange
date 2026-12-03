@@ -21,6 +21,7 @@ import java.util.zip.CRC32C;
  *                  price:long stopPrice:long quantity:long
  *   CANCEL     ... orderId:long
  *   MODIFY     ... orderId:long price:long quantity:long
+ *   CANCEL_ALL ... clientId:long
  * </pre>
  *
  * The CRC covers the body, so a record that was only partly written before a crash (a "torn
@@ -51,7 +52,7 @@ public final class CommandCodec {
         buffer.putLong(command.timestampMillis);
         buffer.put(command.type.code);
         buffer.putInt(command.symbolId);
-        buffer.putLong(command.orderId);
+        buffer.putLong(command.type == CommandType.CANCEL_ALL ? command.clientId : command.orderId);
         switch (command.type) {
             case NEW_ORDER -> {
                 buffer.putLong(command.clientId);
@@ -62,7 +63,7 @@ public final class CommandCodec {
                 buffer.putLong(command.stopPrice);
                 buffer.putLong(command.quantity);
             }
-            case CANCEL -> {
+            case CANCEL, CANCEL_ALL -> {
             }
             case MODIFY -> {
                 buffer.putLong(command.price);
@@ -105,6 +106,7 @@ public final class CommandCodec {
                 out.setNewOrder(symbolId, orderId, clientId, side, orderType, tif, price, stopPrice, quantity);
             }
             case CANCEL -> out.setCancel(symbolId, orderId);
+            case CANCEL_ALL -> out.setCancelAll(orderId);
             case MODIFY -> {
                 long price = buffer.getLong();
                 long quantity = buffer.getLong();
@@ -117,7 +119,7 @@ public final class CommandCodec {
     static int bodyLengthOf(CommandType type) {
         return switch (type) {
             case NEW_ORDER -> NEW_ORDER_BODY;
-            case CANCEL -> CANCEL_BODY;
+            case CANCEL, CANCEL_ALL -> CANCEL_BODY;
             case MODIFY -> MODIFY_BODY;
         };
     }

@@ -17,6 +17,7 @@ import com.lowlatency.exchange.core.Side;
 import com.lowlatency.exchange.core.TimeInForce;
 import com.lowlatency.exchange.journal.JournalReader;
 import com.lowlatency.exchange.journal.JournalWriter;
+import com.lowlatency.exchange.risk.RiskTracker;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -73,14 +74,12 @@ public final class Exchange implements AutoCloseable {
         this.config = config;
         this.clock = clock;
         List<Instrument> instruments = config.instruments();
-        this.engines = new MatchingEngine[instruments.size()];
         this.listeners = new GatedListener[instruments.size()];
         for (Instrument instrument : instruments) {
-            int id = instrument.symbolId();
-            listeners[id] = new GatedListener(listenerFactory.apply(id));
-            engines[id] = new MatchingEngine(instrument.symbol(), instrument.engineConfig(), listeners[id]);
+            listeners[instrument.symbolId()] = new GatedListener(listenerFactory.apply(instrument.symbolId()));
         }
-        this.applier = new CommandApplier(engines);
+        this.applier = new CommandApplier(instruments, id -> listeners[id]);
+        this.engines = applier.engines;
     }
 
     /** Recovers state from the journal, then starts accepting commands. */
@@ -141,6 +140,17 @@ public final class Exchange implements AutoCloseable {
         long slot = ringBuffer.next();
         try {
             ringBuffer.get(slot).setModify(symbolId, orderId, newPrice, newQuantity);
+        } finally {
+            ringBuffer.publish(slot);
+        }
+    }
+
+    /** Cancels all of a client's orders on every symbol, for example when its connection drops. */
+    public void cancelAll(long clientId) {
+        checkRunning();
+        long slot = ringBuffer.next();
+        try {
+            ringBuffer.get(slot).setCancelAll(clientId);
         } finally {
             ringBuffer.publish(slot);
         }
@@ -210,24 +220,34 @@ public final class Exchange implements AutoCloseable {
      */
     public static MatchingEngine[] replay(ExchangeConfig config, IntFunction<ExecutionListener> listenerFactory)
             throws IOException {
-        List<Instrument> instruments = config.instruments();
-        MatchingEngine[] engines = new MatchingEngine[instruments.size()];
-        for (Instrument instrument : instruments) {
-            engines[instrument.symbolId()] = new MatchingEngine(instrument.symbol(), instrument.engineConfig(),
-                    listenerFactory.apply(instrument.symbolId()));
-        }
-        CommandApplier applier = new CommandApplier(engines);
+        CommandApplier applier = new CommandApplier(config.instruments(), listenerFactory);
         JournalReader.read(config.journalDirectory(), applier::apply);
-        return engines;
+        return applier.engines;
     }
 
-    private void checkAccepting(int symbolId) {
+    /** Risk state for a symbol. Only safe to read while the exchange is not running. */
+    public RiskTracker risk(int symbolId) {
+        if (state == State.RUNNING) {
+            throw new IllegalStateException("risk state is owned by the pipeline thread while running");
+        }
+        return applier.risk[symbolId];
+    }
+
+    public int symbolCount() {
+        return engines.length;
+    }
+
+    private void checkRunning() {
         if (state != State.RUNNING) {
             throw new IllegalStateException("exchange is not running");
         }
         if (failure != null) {
             throw new IllegalStateException("pipeline stopped after a failure", failure);
         }
+    }
+
+    private void checkAccepting(int symbolId) {
+        checkRunning();
         if (symbolId < 0 || symbolId >= engines.length) {
             throw new IllegalArgumentException("unknown symbol id: " + symbolId);
         }

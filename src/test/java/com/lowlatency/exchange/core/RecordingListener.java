@@ -9,7 +9,7 @@ final class RecordingListener implements ExecutionListener {
     sealed interface Event permits Accepted, Rejected, Trade, Cancelled, Modified, StopTriggered {
     }
 
-    record Accepted(long orderId, Side side, OrderType type, long price, long quantity) implements Event {
+    record Accepted(long orderId, long clientId, Side side, OrderType type, long price, long quantity) implements Event {
     }
 
     record Rejected(long orderId, RejectReason reason) implements Event {
@@ -31,8 +31,8 @@ final class RecordingListener implements ExecutionListener {
     final List<Long> tradeIds = new ArrayList<>();
 
     @Override
-    public void onAccepted(long orderId, Side side, OrderType type, long price, long quantity) {
-        events.add(new Accepted(orderId, side, type, price, quantity));
+    public void onAccepted(long orderId, long clientId, Side side, OrderType type, long price, long quantity) {
+        events.add(new Accepted(orderId, clientId, side, type, price, quantity));
     }
 
     @Override

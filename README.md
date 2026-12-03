@@ -1,46 +1,57 @@
 # Low-Latency Exchange
 
 An electronic stock exchange built from scratch in Java: a single-threaded, allocation-free
-matching engine behind an LMAX Disruptor pipeline, with a write-ahead journal that lets the
-exchange rebuild its exact state after a crash.
+matching engine behind an LMAX Disruptor pipeline, a write-ahead journal for crash recovery,
+pre-trade risk checks, and a Netty TCP gateway speaking a compact binary protocol.
 
-> **Status:** Stage 2 of 6 complete: matching engine, sequencer, journal and crash recovery.
-> Next: TCP gateway with a binary protocol and pre-trade risk checks.
+> **Status:** Stage 3 of 6 complete: matching engine, journal and recovery, risk checks, TCP gateway.
+> Next: market data feed and a live web dashboard.
 
 ## What works today
 
-**Matching engine**
+**Trading**
 - **Order types:** limit, market, stop-market, stop-limit
 - **Time in force:** GTC (rests on the book), IOC (fill what you can, cancel the rest), FOK (all or nothing)
 - **Cancel and modify:** reducing quantity keeps queue position; changing price or adding quantity loses it
-- **Stop cascades:** a triggered stop can move the price and trigger further stops
+- **Self-trade prevention:** a client's incoming order cancels its own resting orders instead of trading with them
 - **Many symbols:** each instrument has its own independent book
 
-**Pipeline and durability**
-- **Lock-free hand-off:** any number of client threads publish into a pre-allocated ring buffer
-- **Sequencer:** every command gets one global, gap-free sequence number and a timestamp
-- **Write-ahead journal:** commands hit the journal before the engine sees them; batches are written with one system call (group commit), with optional fsync
-- **Crash recovery:** on start, the journal is replayed to rebuild every book exactly; a half-written final record is detected by checksum and cut off
-- **Deterministic replay:** replaying the journal reproduces the live session event for event
+**Risk (checked before every order reaches the book)**
+- Maximum quantity and maximum notional (price x quantity) per order
+- Price collar: limit prices too far from the last trade are refused (fat-finger protection)
+- Position limits per client, counting open orders as if they all fill
+
+**Network**
+- [Binary order-entry protocol](docs/PROTOCOL.md) over TCP, usable from any language
+- Logon with one session per client, strict validation, malformed input closes the connection
+- Cancel-on-disconnect: a dropped connection cancels all of that client's orders
+- Client order IDs are per client, mapped to global IDs with no lookup table
+
+**Durability**
+- Write-ahead journal with CRC32C per record, group commit and optional fsync
+- Crash recovery: the journal is replayed on start, rebuilding books *and* risk state exactly
+- Deterministic replay: the journal reproduces a live session event for event
 
 ## Architecture
 
 ```
- client threads (any number)
-      |  submitOrder / cancel / modify: claim slot, fill in place, publish (no locks, no allocation)
+ clients (any language)         [len][type][fields] over TCP
+      |
+      v
+ Netty I/O threads      frame decoding, logon, validation, cancel-on-disconnect
+      |  publish: claim a pre-allocated slot, fill it, publish (no locks, no allocation)
       v
  +------------------------- Disruptor ring buffer ---------------------------+
- |  pre-allocated Command slots                                              |
  +---------------------------------------------------------------------------+
       |
       v
- SequencerStage   assign sequence + timestamp -> append to journal -> flush at end of batch
+ SequencerStage   sequence + timestamp -> journal -> flush at end of batch
       |           (the next stage only sees a batch after the flush: write-ahead for free)
       v
- MatchingStage    route by symbol -> MatchingEngine -> events to listeners
+ MatchingStage    risk check -> MatchingEngine per symbol -> events
       |
       v
- journal-000000.log, journal-000001.log, ...   [len][crc32c][seq][time][type][symbol][fields]
+ OutboundRouter   encode, find the owner's connection, hand the write to its I/O thread
 ```
 
 Inside each matching engine:
@@ -56,39 +67,53 @@ Inside each matching engine:
 | Decision | Why |
 |---|---|
 | **Single-threaded engine** | No locks, no contention, fully deterministic, so the same input always gives the same output. This is the LMAX approach. |
+| **Risk on the matching thread** | Risk state depends only on the command stream, so replay rebuilds it exactly with no separate persistence, and checks never race with fills. |
 | **Disruptor ring buffer** | Pre-allocated slots and sequence counters instead of a locked queue; producers never allocate. |
 | **Journal before matching** | If the process dies, every command the engine acted on is on disk, so nothing is lost or double-applied. |
 | **Group commit** | One write (and one fsync, if enabled) per batch instead of per command keeps durability affordable under load. |
-| **CRC32C per record** | Torn writes from a crash and disk corruption are detected rather than replayed as garbage. |
-| **Fail-stop on errors** | If journaling fails, the pipeline stops; carrying on would let the book and the journal disagree. |
+| **`clientId << 32 \| clientOrderId`** | Global order IDs without a mapping table; the owner of any event is found with one shift. |
+| **Mass cancel journaled before the session is released** | A client that reconnects can never have new orders sequenced ahead of the cancel of its old ones. |
 | **Prices are `long` ticks** | Floating-point prices cause rounding errors, which is unacceptable for money. |
 | **Array of price levels indexed by tick** | Finding a price level is one array access, rather than an O(log n) tree lookup. |
-| **Intrusive doubly linked lists** | O(1) add, O(1) cancel from anywhere in the queue, and no list-node allocations. |
-| **Object pool for orders** | No garbage on the hot path, so no GC pauses spiking latency. |
+| **Intrusive doubly linked lists + object pool** | O(1) cancel and no garbage on the hot path, so no GC pauses spiking latency. |
 
 ## Testing
 
-**472 tests**, all passing:
+**622 tests**, all passing:
 
-- **Matching engine (335):** scenario and component tests for every rule, plus 200 randomised
-  differential runs (400,000 requests) checked against a deliberately simple
-  [reference order book](src/test/java/com/lowlatency/exchange/core/ReferenceOrderBook.java)
-- **Journal (20):** round trips, segment rolling, torn final records, flipped bits, sequence gaps,
-  corruption in older segments
-- **Pipeline (117):**
-  - 4 threads send 10,000 random commands at once, then the journal is replayed into fresh engines,
-    and every event and every book must match the live run (8 seeds)
-  - restart recovery, torn-tail recovery with the sequence continuing correctly, fsync mode with
-    many small segments
-  - a race-condition regression test repeated 100 times
+- **Matching engine (444):** every rule and edge case, plus 300 randomised differential runs
+  (600,000 requests) against a deliberately simple
+  [reference order book](src/test/java/com/lowlatency/exchange/core/ReferenceOrderBook.java),
+  100 of them with three clients and self-trade prevention on
+- **Journal (20):** round trips, segment rolling, torn writes, flipped bits, sequence gaps
+- **Pipeline (117):** multi-threaded live sessions replayed and compared event for event, restart
+  and torn-tail recovery, and a race-condition regression test repeated 100 times
+- **Risk (26):** every limit, exposure tracking through fills, cancels and modifies, and risk state
+  rebuilt correctly after a restart
+- **Gateway (15):** real TCP clients: trading between clients, all rejection paths, session rules,
+  malformed input, cancel-on-disconnect, and 8 concurrent clients sending 4,000 orders
 
 ## Build and run
 
 Requires JDK 21 or newer.
 
 ```bash
-./mvnw test          # macOS / Linux
-mvnw.cmd test        # Windows
+./mvnw test                                # run the tests (mvnw.cmd on Windows)
+./mvnw package -DskipTests                 # build target/exchange-server.jar
+java -jar target/exchange-server.jar 9000 journal
+```
+
+The server listens on port 9000 with three symbols (0 = ALPHA, 1 = BETA, 2 = GAMMA). Restart it with
+the same journal directory and every book comes back as it was.
+
+Minimal Python client:
+
+```python
+import socket, struct
+
+s = socket.create_connection(("localhost", 9000))
+s.sendall(struct.pack(">Hbq", 9, 1, 7))                                    # LOGON as client 7
+s.sendall(struct.pack(">Hbqibbbqqq", 40, 2, 1, 0, 0, 0, 0, 100, 0, 10))    # buy 10 @ 100
 ```
 
 ## Roadmap
@@ -97,7 +122,7 @@ mvnw.cmd test        # Windows
 |---|---|---|
 | 1 | Order book + matching engine | ✅ |
 | 2 | Sequencer, write-ahead journal, crash recovery, deterministic replay | ✅ |
-| 3 | TCP gateway, binary protocol, risk checks | |
+| 3 | TCP gateway, binary protocol, pre-trade risk, self-trade prevention | ✅ |
 | 4 | Market data feed + live web dashboard | |
 | 5 | Python trading bots + leaderboard; SQL trade ledger | |
 | 6 | JMH benchmarks, latency histograms, demo | |

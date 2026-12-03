@@ -85,8 +85,11 @@ class JournalTest {
         Command a = newOrder(1, 10);
         Command b = cancel(2, 11);
         Command c = modify(3, 12);
-        write(1 << 20, a, b, c);
-        assertEquals(List.of(describe(a), describe(b), describe(c)), readAll());
+        Command d = new Command();
+        d.setCancelAll(77);
+        d.sequence = 4;
+        write(1 << 20, a, b, c, d);
+        assertEquals(List.of(describe(a), describe(b), describe(c), describe(d)), readAll());
     }
 
     @Test

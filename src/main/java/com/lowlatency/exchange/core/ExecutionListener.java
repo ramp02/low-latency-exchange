@@ -7,7 +7,7 @@ package com.lowlatency.exchange.core;
  */
 public interface ExecutionListener {
 
-    default void onAccepted(long orderId, Side side, OrderType type, long price, long quantity) {
+    default void onAccepted(long orderId, long clientId, Side side, OrderType type, long price, long quantity) {
     }
 
     default void onRejected(long orderId, RejectReason reason) {
