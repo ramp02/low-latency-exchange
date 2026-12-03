@@ -15,6 +15,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <agrona.version>1.21.1</agrona.version>
         <junit.version>5.11.0</junit.version>
+        <disruptor.version>4.0.0</disruptor.version>
     </properties>
 
     <dependencies>
@@ -22,6 +23,11 @@
             <groupId>org.agrona</groupId>
             <artifactId>agrona</artifactId>
             <version>${agrona.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.lmax</groupId>
+            <artifactId>disruptor</artifactId>
+            <version>${disruptor.version}</version>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
