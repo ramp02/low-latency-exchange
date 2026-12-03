@@ -6,11 +6,12 @@ pre-trade risk checks, a Netty TCP gateway speaking a compact binary protocol, a
 data feed with a web dashboard, a SQL trade ledger, and a population of Python trading bots that
 compete on a live P&L leaderboard.
 
-> **Status:** Stage 5 of 6 complete: matching engine, journal and recovery, risk checks, TCP gateway,
-> market data and dashboard, trade ledger, trading bots and leaderboard. Next: JMH benchmarks and
-> latency histograms.
+**13.2 million orders/s** through the matching engine with **zero allocation** per order, a full
+pipeline (sequencing, journal, risk, matching) at **9 µs median latency under 500,000 orders/s**, and
+**296 µs median wire to wire over TCP at 50,000 orders/s**, all measured with JMH and
+coordinated-omission-corrected HdrHistogram on a 4-core laptop. [Benchmarks and caveats](docs/BENCHMARKS.md).
 
-![Live dashboard](docs/dashboard.png)
+![Live dashboard with 12 bots trading](docs/demo.gif)
 
 ## What works today
 
@@ -65,6 +66,32 @@ compete on a live P&L leaderboard.
 - Crash recovery: the journal is replayed on start, rebuilding books *and* risk state exactly
 - Deterministic replay: the journal reproduces a live session event for event
 
+## Performance
+
+![Latency percentiles](docs/latency.png)
+
+| What | Result |
+|---|---|
+| Matching engine, JMH | **13.2M ops/s** (12.1M with 50% aggressive orders), **0 bytes allocated per op**, 0 GCs |
+| One engine call | p50 0.1 µs, p99 0.3 µs, p99.99 1.1 µs |
+| Journal encode + CRC32C, JMH | 28 ns per command |
+| Full pipeline throughput | 2.3 to 3.9M commands/s (sequencer + journal + risk + engine) |
+| Full pipeline @ 500k orders/s | p50 9.1 µs, p90 27 µs |
+| TCP round trip @ 50k orders/s | p50 296 µs, p90 551 µs, p99 1.0 ms |
+
+Load is offered at a fixed rate and every order is timed from when it was *scheduled* to be sent,
+so stalls are charged to every order they delay (no coordinated omission). The tails (p99 and up)
+on this Windows laptop are dominated by OS scheduling jitter and vary between runs; the
+[benchmark write-up](docs/BENCHMARKS.md) has the full tables, raw histograms and caveats.
+
+**What benchmarking found.** Two real problems that every test had passed:
+- A **250 ms stall every 256 MB of journal**: rolling to a new segment fsynced the old one on the
+  sequencer thread. Moved to a background thread: p99 at 500k orders/s went from 162 ms to 0.14 ms.
+- The gateway **flushed every response separately** (one cross-thread task and one system call per
+  message), so one connection could not sustain 50k orders/s. Responses now go through a lock-free
+  queue per connection, drained and flushed once per batch: from falling seconds behind to a
+  296 µs median.
+
 ## Architecture
 
 ```
@@ -84,7 +111,8 @@ compete on a live P&L leaderboard.
  MatchingStage    risk check -> MatchingEngine per symbol -> events
       |
       v
- OutboundRouter   encode, find the owner's connection, hand the write to its I/O thread
+ OutboundRouter   encode, find the owner's connection, queue it (lock-free); the I/O thread
+      +           drains the queue and flushes once, so busy periods share one system call
       +
  MarketDataPublisher   trades now, dirty books snapshotted at end of batch
       |  tryNext(): never blocks the matching thread; full ring = drop + count
@@ -124,6 +152,7 @@ Inside each matching engine:
 | **Ledger back-pressures, market data drops** | A dashboard that skips a frame is fine; a ledger missing a trade is wrong. So the ledger blocks if it ever falls a whole ring (64k trades) behind, which batched SQLite inserts never let happen in practice. |
 | **Ledger derived from the journal** | The journal is the single source of truth. The ledger listens to replay too and skips trade IDs it already has, so a crash, a lost database or a schema change just means rebuilding it. |
 | **Positions maintained incrementally** | The leaderboard reads a small `positions` table instead of scanning every trade. A test re-aggregates all trades in SQL and checks the two always agree. |
+| **Batch the gateway's writes** | One `writeAndFlush` per message cost a thread hand-off and a system call each. A per-connection queue drained by one task means the cost is per batch under load, while a lone message is still sent immediately. |
 | **Prices are `long` ticks** | Floating-point prices cause rounding errors, which is unacceptable for money. |
 | **Array of price levels indexed by tick** | Finding a price level is one array access, rather than an O(log n) tree lookup. |
 | **Intrusive doubly linked lists + object pool** | O(1) cancel and no garbage on the hot path, so no GC pauses spiking latency. |
@@ -171,6 +200,14 @@ Restart it with the same journal directory and every book comes back as it was.
 
 Python tests: `python -m unittest discover -s bots/tests -t bots` (the live test needs the jar built).
 
+Benchmarks (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)):
+
+```bash
+./mvnw -P bench package                       # also builds target/benchmarks.jar
+java -jar target/benchmarks.jar -prof gc      # JMH: engine throughput and allocation
+java -cp target/benchmarks.jar com.lowlatency.exchange.bench.LatencyHarness   # HdrHistogram latency runs
+```
+
 Minimal Python client:
 
 ```python
@@ -190,4 +227,4 @@ s.sendall(struct.pack(">Hbqibbbqqq", 40, 2, 1, 0, 0, 0, 0, 100, 0, 10))    # buy
 | 3 | TCP gateway, binary protocol, pre-trade risk, self-trade prevention | ✅ |
 | 4 | Market data feed + live web dashboard | ✅ |
 | 5 | Python trading bots + leaderboard; SQL trade ledger | ✅ |
-| 6 | JMH benchmarks, latency histograms, demo | |
+| 6 | JMH benchmarks, latency histograms, demo | ✅ |

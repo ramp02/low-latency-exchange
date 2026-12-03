@@ -9,6 +9,9 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.CRC32C;
 
 /**
@@ -19,6 +22,11 @@ import java.util.zip.CRC32C;
  * also forces the data to disk, so a flushed record survives a power cut; one fsync is shared by the
  * whole batch, which is what makes durability affordable under load.
  *
+ * <p>When a segment fills up, the finished segment is forced to disk and closed on a background
+ * thread. Doing that inline used to stall the sequencer for about 250 ms whenever a 256 MB segment
+ * rolled with fsync off (the whole segment was still in the OS page cache); the latency benchmark
+ * caught it as a spike at p99.
+ *
  * <p>Not thread-safe: exactly one thread (the journal stage of the pipeline) writes.
  */
 public final class JournalWriter implements AutoCloseable {
@@ -27,6 +35,11 @@ public final class JournalWriter implements AutoCloseable {
     private final boolean fsync;
     private final ByteBuffer buffer = ByteBuffer.allocate(64 * 1024);
     private final CRC32C crc = new CRC32C();
+    private final ExecutorService closer = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "journal-segment-closer");
+        t.setDaemon(true);
+        return t;
+    });
 
     private FileChannel channel;
     private int segmentIndex;
@@ -85,16 +98,33 @@ public final class JournalWriter implements AutoCloseable {
         flush();
         channel.force(false);
         channel.close();
+        closer.shutdown();
+        try {
+            if (!closer.awaitTermination(1, TimeUnit.MINUTES)) {
+                throw new IOException("timed out closing finished journal segments");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted closing finished journal segments", e);
+        }
     }
 
     private void roll() {
+        FileChannel finished = channel;
         try {
-            channel.force(false);
-            channel.close();
             open(segmentIndex + 1);
         } catch (IOException e) {
             throw new UncheckedIOException("journal roll failed", e);
         }
+        // Everything is already written to the finished segment; forcing it to disk can take hundreds
+        // of milliseconds with fsync off, so it happens off the sequencer thread.
+        closer.execute(() -> {
+            try (finished) {
+                finished.force(false);
+            } catch (IOException e) {
+                System.err.println("failed to sync finished journal segment: " + e);
+            }
+        });
     }
 
     private void open(int index) throws IOException {

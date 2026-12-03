@@ -13,8 +13,8 @@ import io.netty.channel.Channel;
  * owns the order (found from the order ID itself, see {@link OrderIds}). A trade produces two
  * messages: one fill for the taker and one for the maker.
  *
- * <p>Runs on the matching thread. Netty's {@code writeAndFlush} is thread-safe: it hands the write
- * to the connection's own I/O thread, so the matching thread never blocks on a slow client.
+ * <p>Runs on the matching thread. Writes are handed to the connection's own I/O thread through
+ * {@link Outbound}, which also combines flushes, so the matching thread never blocks on a slow client.
  */
 final class OutboundRouter implements ExecutionListener {
     private final int symbolId;
@@ -39,7 +39,7 @@ final class OutboundRouter implements ExecutionListener {
         out.writeByte(Protocol.code(type));
         out.writeLong(price);
         out.writeLong(quantity);
-        ch.writeAndFlush(out, ch.voidPromise());
+        Outbound.send(ch, out);
     }
 
     @Override
@@ -53,7 +53,7 @@ final class OutboundRouter implements ExecutionListener {
         out.writeLong(OrderIds.clientOrderOf(orderId));
         out.writeInt(symbolId);
         out.writeByte(Protocol.code(reason));
-        ch.writeAndFlush(out, ch.voidPromise());
+        Outbound.send(ch, out);
     }
 
     @Override
@@ -76,7 +76,7 @@ final class OutboundRouter implements ExecutionListener {
         out.writeLong(price);
         out.writeLong(quantity);
         out.writeByte(liquidity);
-        ch.writeAndFlush(out, ch.voidPromise());
+        Outbound.send(ch, out);
     }
 
     @Override
@@ -91,7 +91,7 @@ final class OutboundRouter implements ExecutionListener {
         out.writeInt(symbolId);
         out.writeLong(remainingQuantity);
         out.writeByte(Protocol.code(reason));
-        ch.writeAndFlush(out, ch.voidPromise());
+        Outbound.send(ch, out);
     }
 
     @Override
@@ -106,7 +106,7 @@ final class OutboundRouter implements ExecutionListener {
         out.writeInt(symbolId);
         out.writeLong(newPrice);
         out.writeLong(newQuantity);
-        ch.writeAndFlush(out, ch.voidPromise());
+        Outbound.send(ch, out);
     }
 
     @Override
@@ -119,7 +119,7 @@ final class OutboundRouter implements ExecutionListener {
         out.writeByte(Protocol.STOP_TRIGGERED);
         out.writeLong(OrderIds.clientOrderOf(orderId));
         out.writeInt(symbolId);
-        ch.writeAndFlush(out, ch.voidPromise());
+        Outbound.send(ch, out);
     }
 
     /** The owner's connection, or null if they are not connected (the event is then dropped). */

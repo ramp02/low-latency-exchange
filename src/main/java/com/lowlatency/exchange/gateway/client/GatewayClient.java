@@ -22,6 +22,7 @@ public final class GatewayClient implements AutoCloseable {
     private final Socket socket;
     private final DataInputStream in;
     private final DataOutputStream out;
+    private boolean autoFlush = true;
 
     public GatewayClient(String host, int port) throws IOException {
         socket = new Socket(host, port);
@@ -49,7 +50,7 @@ public final class GatewayClient implements AutoCloseable {
         out.writeLong(price);
         out.writeLong(stopPrice);
         out.writeLong(quantity);
-        out.flush();
+        flushIfAuto();
     }
 
     /** Shorthand for a good-till-cancelled limit order. */
@@ -62,7 +63,7 @@ public final class GatewayClient implements AutoCloseable {
         out.writeByte(Protocol.CANCEL);
         out.writeLong(clientOrderId);
         out.writeInt(symbolId);
-        out.flush();
+        flushIfAuto();
     }
 
     public synchronized void modify(long clientOrderId, int symbolId, long price, long quantity) throws IOException {
@@ -72,7 +73,26 @@ public final class GatewayClient implements AutoCloseable {
         out.writeInt(symbolId);
         out.writeLong(price);
         out.writeLong(quantity);
+        flushIfAuto();
+    }
+
+    /**
+     * With auto-flush on (the default) every order is sent at once. Turn it off to queue several
+     * orders and send them together with {@link #flush()}: one system call instead of one per order.
+     */
+    public synchronized void setAutoFlush(boolean autoFlush) {
+        this.autoFlush = autoFlush;
+    }
+
+    /** Sends everything queued. */
+    public synchronized void flush() throws IOException {
         out.flush();
+    }
+
+    private void flushIfAuto() throws IOException {
+        if (autoFlush) {
+            out.flush();
+        }
     }
 
     /** Sends arbitrary bytes, for testing how the gateway handles bad input. */

@@ -15,7 +15,7 @@ jobs:
           java-version: '21'
           cache: maven
       - name: Build and test
-        run: mvn -B verify
+        run: mvn -B -P bench verify
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

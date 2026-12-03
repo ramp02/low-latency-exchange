@@ -30,7 +30,7 @@ import java.util.function.IntFunction;
  *  pipeline: sequencer + journal -> risk -> matching engine
  *     |  events
  *     v
- *  OutboundRouter: encode, look up the owner's connection, writeAndFlush
+ *  OutboundRouter: encode, look up the owner's connection, write (flushes combined)
  * </pre>
  *
  * Usage: build the {@link Exchange} with {@link #routers(SessionRegistry)} as its listener factory,
