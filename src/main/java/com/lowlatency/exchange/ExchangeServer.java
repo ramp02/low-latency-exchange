@@ -3,9 +3,13 @@ package com.lowlatency.exchange;
 import com.lowlatency.exchange.core.EngineConfig;
 import com.lowlatency.exchange.gateway.Gateway;
 import com.lowlatency.exchange.gateway.SessionRegistry;
+import com.lowlatency.exchange.marketdata.MarketDataPublisher;
+import com.lowlatency.exchange.marketdata.MarketDataServer;
+import com.lowlatency.exchange.marketdata.MarketDataState;
 import com.lowlatency.exchange.pipeline.Exchange;
 import com.lowlatency.exchange.pipeline.ExchangeConfig;
 import com.lowlatency.exchange.pipeline.Instrument;
+import com.lowlatency.exchange.pipeline.TeeListener;
 import com.lowlatency.exchange.risk.RiskLimits;
 
 import java.nio.file.Path;
@@ -16,10 +20,11 @@ import java.util.concurrent.CountDownLatch;
  * Runs the exchange as a standalone server.
  *
  * <pre>
- *   java -cp target/classes:... com.lowlatency.exchange.ExchangeServer [port] [journal-directory]
+ *   java -jar target/exchange-server.jar [order-port] [journal-directory] [web-port]
  * </pre>
  *
- * Defaults: port 9000, journal in ./journal. Restarting with the same journal directory brings every
+ * Defaults: orders on port 9000, journal in ./journal, dashboard and market data on
+ * http://localhost:8080. Restarting with the same journal directory brings every
  * book back exactly as it was.
  */
 public final class ExchangeServer {
@@ -27,6 +32,7 @@ public final class ExchangeServer {
     public static void main(String[] args) throws Exception {
         int port = args.length > 0 ? Integer.parseInt(args[0]) : 9000;
         Path journal = Path.of(args.length > 1 ? args[1] : "journal");
+        int webPort = args.length > 2 ? Integer.parseInt(args[2]) : 8080;
 
         RiskLimits limits = new RiskLimits(10_000, 100_000_000, 1_000, 50_000);
         EngineConfig engine = new EngineConfig(1, 100_000, 1_000_000, true);
@@ -35,20 +41,31 @@ public final class ExchangeServer {
                 new Instrument(1, "BETA", engine, limits),
                 new Instrument(2, "GAMMA", engine, limits));
 
+        MarketDataState marketData = new MarketDataState(instruments.stream().map(Instrument::symbol).toList());
+        MarketDataPublisher publisher = new MarketDataPublisher(marketData);
+        publisher.start();
+
         SessionRegistry sessions = new SessionRegistry();
-        Exchange exchange = new Exchange(ExchangeConfig.of(instruments, journal), Gateway.routers(sessions));
+        Exchange exchange = new Exchange(ExchangeConfig.of(instruments, journal),
+                TeeListener.both(Gateway.routers(sessions), publisher.listeners()),
+                System::currentTimeMillis, publisher);
         exchange.start();
         Gateway gateway = new Gateway(exchange, sessions, port, Runtime.getRuntime().availableProcessors());
         gateway.start();
+        MarketDataServer web = new MarketDataServer(marketData, publisher::dropped, webPort);
+        web.start();
 
         System.out.printf("Exchange listening on port %d, journal %s (recovered %d commands)%n",
                 gateway.port(), journal.toAbsolutePath(), exchange.recovery().records());
+        System.out.printf("Dashboard on http://localhost:%d%n", web.port());
 
         CountDownLatch stopped = new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try {
                 gateway.close();
                 exchange.close();
+                publisher.close();
+                web.close();
             } catch (Exception e) {
                 e.printStackTrace();
             } finally {

@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exchange Live</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #121722;
+    --panel-2: #171d2b;
+    --line: #232b3d;
+    --text: #d8deea;
+    --muted: #7d879c;
+    --faint: #4b5468;
+    --up: #22c38e;
+    --up-soft: rgba(34, 195, 142, 0.16);
+    --down: #f0506e;
+    --down-soft: rgba(240, 80, 110, 0.16);
+    --accent: #5b8cff;
+    --warn: #f5b942;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.4 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .up { color: var(--up); }
+  .down { color: var(--down); }
+  .muted { color: var(--muted); }
+
+  header {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: 0.2px; }
+  .brand .mark {
+    width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center;
+    background: linear-gradient(135deg, var(--accent), #8a5bff); font-size: 12px; color: white;
+  }
+  .brand small { color: var(--muted); font-weight: 400; }
+  nav.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tab {
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+    border-radius: 8px; padding: 6px 12px; cursor: pointer; font: inherit;
+    display: flex; gap: 10px; align-items: baseline;
+  }
+  .tab:hover { border-color: var(--faint); }
+  .tab.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .tab b { font-weight: 600; }
+  .status { margin-left: auto; display: flex; gap: 16px; align-items: center; color: var(--muted); font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; background: var(--faint); }
+  .dot.live { background: var(--up); box-shadow: 0 0 8px var(--up); }
+  .dot.down { background: var(--down); }
+
+  main {
+    display: grid; gap: 12px; padding: 12px 16px 16px;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-areas: "stats stats" "chart book" "depth tape";
+  }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+  .panel h2 {
+    margin: 0; padding: 10px 12px; font-size: 11px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.8px; color: var(--muted); border-bottom: 1px solid var(--line);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+
+  .stats { grid-area: stats; display: flex; flex-wrap: wrap; gap: 4px 28px; padding: 12px 16px; align-items: baseline; }
+  .stats .headline { display: flex; align-items: baseline; gap: 12px; margin-right: 12px; }
+  .stats .sym { font-size: 18px; font-weight: 600; }
+  .stats .last { font-size: 26px; font-weight: 600; }
+  .stat label { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); }
+  .stat span { font-size: 14px; }
+
+  .chart { grid-area: chart; }
+  .chart canvas { display: block; width: 100%; height: 380px; }
+  .depth { grid-area: depth; }
+  .depth canvas { display: block; width: 100%; height: 220px; }
+
+  .book { grid-area: book; }
+  .ladder { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .ladder th { color: var(--faint); font-weight: 500; font-size: 10px; text-transform: uppercase; letter-spacing: 0.6px; padding: 6px 12px; text-align: right; }
+  .ladder th:first-child, .ladder td:first-child { text-align: left; }
+  .ladder td { padding: 2.5px 12px; text-align: right; position: relative; }
+  .ladder tr.level td:first-child { font-weight: 600; }
+  .ladder tr.ask td:first-child { color: var(--down); }
+  .ladder tr.bid td:first-child { color: var(--up); }
+  .ladder tr.level { background-repeat: no-repeat; background-position: right; }
+  .ladder tr.spread td { padding: 7px 12px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+  .ladder tr.spread td b { color: var(--text); font-size: 14px; }
+  .ladder tr.empty td { color: var(--faint); }
+
+  .tape { grid-area: tape; display: flex; flex-direction: column; }
+  .tape .rows { overflow: hidden; height: 186px; }
+  .trade { display: grid; grid-template-columns: 1fr 1fr 1fr; padding: 2.5px 12px; font-size: 12px; }
+  .trade span:nth-child(2), .trade span:nth-child(3) { text-align: right; }
+  .trade.fresh.buy { animation: flashUp 0.9s ease-out; }
+  .trade.fresh.sell { animation: flashDown 0.9s ease-out; }
+  @keyframes flashUp { from { background: var(--up-soft); } to { background: transparent; } }
+  @keyframes flashDown { from { background: var(--down-soft); } to { background: transparent; } }
+  .placeholder { padding: 24px 12px; text-align: center; color: var(--faint); }
+
+  footer { padding: 0 16px 14px; color: var(--faint); font-size: 11px; display: flex; gap: 18px; flex-wrap: wrap; }
+
+  @media (max-width: 900px) {
+    main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "stats" "chart" "book" "depth" "tape"; }
+    .chart canvas { height: 300px; }
+    .status { margin-left: 0; width: 100%; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><div class="mark">LX</div><div>Low-Latency Exchange <small>market data</small></div></div>
+  <nav class="tabs" id="tabs"></nav>
+  <div class="status">
+    <span><i class="dot" id="dot"></i><span id="conn">connecting</span></span>
+    <span><span class="num" id="rate">0</span> msg/s</span>
+    <span><span class="num" id="tps">0</span> trades/s</span>
+  </div>
+</header>
+
+<main>
+  <section class="panel stats" id="stats"></section>
+
+  <section class="panel chart">
+    <h2><span>Price</span><span class="muted" id="chartInfo"></span></h2>
+    <canvas id="chart"></canvas>
+  </section>
+
+  <section class="panel book">
+    <h2><span>Order book</span><span class="muted">top 10</span></h2>
+    <table class="ladder">
+      <thead><tr><th>Price</th><th>Size</th><th>Total</th></tr></thead>
+      <tbody id="ladder"></tbody>
+    </table>
+  </section>
+
+  <section class="panel depth">
+    <h2><span>Depth</span><span class="muted" id="depthInfo">cumulative size</span></h2>
+    <canvas id="depth"></canvas>
+  </section>
+
+  <section class="panel tape">
+    <h2><span>Trades</span><span class="muted">latest first</span></h2>
+    <div class="trade muted" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px">
+      <span>Time</span><span>Price</span><span>Size</span>
+    </div>
+    <div class="rows" id="tape"></div>
+  </section>
+</main>
+
+<footer>
+  <span>Feed: WebSocket /ws, conflated per matching batch, pushed every 50 ms</span>
+  <span>Dropped updates: <span class="num" id="dropped">0</span></span>
+  <span>Viewers: <span class="num" id="viewers">0</span></span>
+</footer>
+
+<script>
+(() => {
+  "use strict";
+
+  // ------------------------------------------------------------------ model
+  const model = {
+    decimals: 2,
+    candleMillis: 5000,
+    symbols: [],
+    active: 0,
+    bySymbol: new Map(),
+  };
+
+  function symbolState(id) {
+    let s = model.bySymbol.get(id);
+    if (!s) {
+      s = { book: { bids: [], asks: [] }, trades: [], tradeIds: new Set(), candles: [], stats: {} };
+      model.bySymbol.set(id, s);
+    }
+    return s;
+  }
+
+  const handlers = {
+    symbols(m) {
+      model.decimals = m.decimals;
+      model.candleMillis = m.candleMillis;
+      model.symbols = m.symbols;
+      if (!model.symbols.some(s => s.id === model.active)) model.active = model.symbols.length ? model.symbols[0].id : 0;
+      dirty.tabs = dirty.all = true;
+    },
+    book(m) {
+      symbolState(m.symbol).book = { bids: m.bids, asks: m.asks };
+      if (m.symbol === model.active) dirty.book = dirty.depth = true;
+    },
+    trades(m) {
+      const s = symbolState(m.symbol);
+      const fresh = [];
+      for (const t of m.trades) {
+        if (s.tradeIds.has(t.id)) continue;
+        s.tradeIds.add(t.id);
+        fresh.push(t);
+      }
+      if (!fresh.length) return;
+      fresh.sort((a, b) => b.id - a.id);
+      s.trades = fresh.concat(s.trades);
+      s.trades.sort((a, b) => b.id - a.id);
+      while (s.trades.length > 50) s.tradeIds.delete(s.trades.pop().id);
+      tradesThisSecond += fresh.length;
+      if (m.symbol === model.active) { dirty.tape = true; newTradeIds = new Set(fresh.map(t => t.id)); }
+    },
+    candles(m) {
+      const s = symbolState(m.symbol);
+      for (const c of m.candles) {
+        const i = s.candles.findIndex(x => x.t === c.t);
+        if (i >= 0) s.candles[i] = c; else s.candles.push(c);
+      }
+      s.candles.sort((a, b) => a.t - b.t);
+      if (s.candles.length > 240) s.candles.splice(0, s.candles.length - 240);
+      if (m.symbol === model.active) dirty.chart = true;
+    },
+    stats(m) {
+      symbolState(m.symbol).stats = m;
+      dirty.tabs = true;
+      if (m.symbol === model.active) dirty.stats = true;
+    },
+  };
+
+  // ------------------------------------------------------------------ connection
+  const dot = document.getElementById("dot");
+  const conn = document.getElementById("conn");
+  let messages = 0;
+  let tradesThisSecond = 0;
+  let newTradeIds = new Set();
+  let retry = 500;
+
+  function connect() {
+    const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+    ws.onopen = () => { dot.className = "dot live"; conn.textContent = "live"; retry = 500; };
+    ws.onmessage = e => {
+      const batch = JSON.parse(e.data);
+      for (const m of batch) {
+        messages++;
+        const h = handlers[m.type];
+        if (h) h(m);
+      }
+      schedule();
+    };
+    ws.onclose = () => {
+      dot.className = "dot down"; conn.textContent = "reconnecting";
+      setTimeout(connect, retry);
+      retry = Math.min(retry * 2, 8000);
+    };
+    ws.onerror = () => ws.close();
+  }
+
+  setInterval(() => {
+    document.getElementById("rate").textContent = messages;
+    document.getElementById("tps").textContent = tradesThisSecond;
+    messages = 0; tradesThisSecond = 0;
+  }, 1000);
+
+  async function pollServerStats() {
+    try {
+      const r = await fetch("/api/stats", { cache: "no-store" });
+      const j = await r.json();
+      document.getElementById("dropped").textContent = j.droppedUpdates.toLocaleString("en-US");
+      document.getElementById("viewers").textContent = j.clients;
+    } catch (_) { /* server restarting */ }
+  }
+  setInterval(pollServerStats, 2000);
+
+  // ------------------------------------------------------------------ formatting
+  const px = ticks => (ticks / Math.pow(10, model.decimals)).toFixed(model.decimals);
+  const qty = q => q.toLocaleString("en-US");
+  const clock = ms => new Date(ms).toLocaleTimeString("en-GB", { hour12: false });
+  function change(st) {
+    if (st.last === undefined) return { text: "-", cls: "muted" };
+    const d = st.last - st.open;
+    const pct = st.open ? (d / st.open) * 100 : 0;
+    const sign = d > 0 ? "+" : "";
+    return { text: `${sign}${pct.toFixed(2)}%`, cls: d > 0 ? "up" : d < 0 ? "down" : "muted" };
+  }
+  const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+  // ------------------------------------------------------------------ rendering
+  const dirty = { all: true, tabs: true, stats: true, book: true, depth: true, tape: true, chart: true };
+  let frame = 0;
+  function schedule() { if (!frame) frame = requestAnimationFrame(render); }
+
+  function render() {
+    frame = 0;
+    if (dirty.all) Object.keys(dirty).forEach(k => dirty[k] = true);
+    if (dirty.tabs) renderTabs();
+    if (dirty.stats) renderStats();
+    if (dirty.book) renderBook();
+    if (dirty.tape) renderTape();
+    if (dirty.chart) renderChart();
+    if (dirty.depth) renderDepth();
+    Object.keys(dirty).forEach(k => dirty[k] = false);
+  }
+
+  function renderTabs() {
+    const nav = document.getElementById("tabs");
+    nav.innerHTML = "";
+    for (const sym of model.symbols) {
+      const st = symbolState(sym.id).stats;
+      const ch = change(st);
+      const b = document.createElement("button");
+      b.className = "tab" + (sym.id === model.active ? " active" : "");
+      b.innerHTML = `<b></b><span class="num"></span><span class="num ${ch.cls}">${ch.text}</span>`;
+      b.children[0].textContent = sym.name;
+      b.children[1].textContent = st.last !== undefined ? px(st.last) : "-";
+      b.onclick = () => { model.active = sym.id; newTradeIds = new Set(); dirty.all = true; schedule(); };
+      nav.appendChild(b);
+    }
+  }
+
+  function renderStats() {
+    const sym = model.symbols.find(s => s.id === model.active);
+    const st = symbolState(model.active).stats;
+    const ch = change(st);
+    const has = st.last !== undefined;
+    const cells = [
+      ["Open", has ? px(st.open) : "-"],
+      ["High", has ? px(st.high) : "-"],
+      ["Low", has ? px(st.low) : "-"],
+      ["VWAP", has ? px(st.vwap) : "-"],
+      ["Volume", qty(st.volume || 0)],
+      ["Trades", qty(st.trades || 0)],
+    ];
+    const el = document.getElementById("stats");
+    el.innerHTML = `<div class="headline"><span class="sym"></span><span class="last num ${ch.cls}">${has ? px(st.last) : "-"}</span>` +
+      `<span class="num ${ch.cls}">${ch.text}</span></div>` +
+      cells.map(([k, v]) => `<div class="stat"><label>${k}</label><span class="num">${v}</span></div>`).join("");
+    el.querySelector(".sym").textContent = sym ? sym.name : "";
+  }
+
+  function renderBook() {
+    const { bids, asks } = symbolState(model.active).book;
+    const rows = 10;
+    let cum = 0;
+    const askCum = asks.slice(0, rows).map(([p, q]) => [p, q, cum += q]);
+    cum = 0;
+    const bidCum = bids.slice(0, rows).map(([p, q]) => [p, q, cum += q]);
+    const max = Math.max(1, ...askCum.map(r => r[2]), ...bidCum.map(r => r[2]));
+    const upSoft = css("--up-soft"), downSoft = css("--down-soft");
+
+    const row = (r, cls, color) => {
+      if (!r) return `<tr class="empty"><td>-</td><td></td><td></td></tr>`;
+      const w = (r[2] / max * 100).toFixed(1);
+      return `<tr class="level ${cls}" style="background-image:linear-gradient(${color},${color});background-size:${w}% 100%">` +
+        `<td class="num">${px(r[0])}</td><td class="num">${qty(r[1])}</td><td class="num muted">${qty(r[2])}</td></tr>`;
+    };
+
+    let html = "";
+    for (let i = rows - 1; i >= 0; i--) html += row(askCum[i], "ask", downSoft);
+    const bestBid = bids.length ? bids[0][0] : null, bestAsk = asks.length ? asks[0][0] : null;
+    let mid = "-", spread = "-";
+    if (bestBid !== null && bestAsk !== null) {
+      spread = px(bestAsk - bestBid);
+      mid = px(Math.round((bestAsk + bestBid) / 2));
+    }
+    html += `<tr class="spread"><td colspan="3">Mid <b class="num">${mid}</b> &nbsp; spread <span class="num">${spread}</span></td></tr>`;
+    for (let i = 0; i < rows; i++) html += row(bidCum[i], "bid", upSoft);
+    document.getElementById("ladder").innerHTML = html;
+  }
+
+  function renderTape() {
+    const trades = symbolState(model.active).trades;
+    const el = document.getElementById("tape");
+    if (!trades.length) { el.innerHTML = `<div class="placeholder">No trades yet</div>`; return; }
+    el.innerHTML = trades.slice(0, 40).map(t => {
+      const side = t.side === "BUY" ? "buy" : "sell";
+      const fresh = newTradeIds.has(t.id) ? " fresh" : "";
+      return `<div class="trade ${side}${fresh}"><span class="num muted">${clock(t.time)}</span>` +
+        `<span class="num ${side === "buy" ? "up" : "down"}">${px(t.price)}</span><span class="num">${qty(t.qty)}</span></div>`;
+    }).join("");
+    newTradeIds = new Set();
+  }
+
+  function setupCanvas(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { ctx, w, h };
+  }
+
+  function niceTicks(min, max, count) {
+    const span = max - min || 1;
+    const raw = span / count;
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw) || raw;
+    const out = [];
+    for (let v = Math.ceil(min / step) * step; v <= max; v += step) out.push(v);
+    return out;
+  }
+
+  let hoverX = null;
+  const chartCanvas = document.getElementById("chart");
+  chartCanvas.addEventListener("mousemove", e => { hoverX = e.offsetX; dirty.chart = true; schedule(); });
+  chartCanvas.addEventListener("mouseleave", () => { hoverX = null; dirty.chart = true; schedule(); });
+
+  function renderChart() {
+    const { ctx, w, h } = setupCanvas(chartCanvas);
+    const all = symbolState(model.active).candles;
+    const info = document.getElementById("chartInfo");
+    info.textContent = `${model.candleMillis / 1000}s candles`;
+    const padR = 64, padT = 12, padB = 22;
+    const plotW = w - padR;
+    const volH = Math.round((h - padT - padB) * 0.2);
+    const priceH = h - padT - padB - volH - 8;
+
+    ctx.font = "11px " + css("--mono");
+    if (!all.length) {
+      ctx.fillStyle = css("--faint");
+      ctx.textAlign = "center";
+      ctx.fillText("Waiting for trades", plotW / 2, h / 2);
+      return;
+    }
+
+    const slot = Math.max(5, Math.min(14, plotW / Math.max(all.length, 48)));
+    const body = Math.max(3, Math.round(slot * 0.62));
+    const n = Math.max(1, Math.floor(plotW / slot));
+    const candles = all.slice(-n);
+    let lo = Infinity, hi = -Infinity, vmax = 1;
+    for (const c of candles) { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); vmax = Math.max(vmax, c.v); }
+    if (hi === lo) { hi += 1; lo -= 1; }
+    const pad = (hi - lo) * 0.08;
+    lo -= pad; hi += pad;
+    const y = p => padT + (hi - p) / (hi - lo) * priceH;
+    const x0 = plotW - candles.length * slot;
+
+    // grid and price axis
+    ctx.strokeStyle = css("--line");
+    ctx.fillStyle = css("--muted");
+    ctx.textAlign = "left";
+    ctx.lineWidth = 1;
+    for (const t of niceTicks(lo, hi, 6)) {
+      const yy = Math.round(y(t)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
+      ctx.fillText(px(Math.round(t)), plotW + 8, yy + 4);
+    }
+
+    // time labels
+    ctx.textAlign = "center";
+    const every = Math.max(1, Math.ceil(80 / slot));
+    candles.forEach((c, i) => {
+      if ((all.length - candles.length + i) % every === 0) {
+        ctx.fillText(clock(c.t), x0 + i * slot + slot / 2, h - 6);
+      }
+    });
+
+    // volume and candles
+    const up = css("--up"), down = css("--down");
+    const volTop = padT + priceH + 8;
+    candles.forEach((c, i) => {
+      const cx = x0 + i * slot + slot / 2;
+      const color = c.c >= c.o ? up : down;
+      const vh = c.v / vmax * volH;
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = color;
+      ctx.fillRect(cx - body / 2, volTop + volH - vh, body, vh);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = color;
+      ctx.beginPath(); ctx.moveTo(Math.round(cx) + 0.5, y(c.h)); ctx.lineTo(Math.round(cx) + 0.5, y(c.l)); ctx.stroke();
+      const top = y(Math.max(c.o, c.c)), bot = y(Math.min(c.o, c.c));
+      ctx.fillRect(cx - body / 2, top, body, Math.max(1, bot - top));
+    });
+
+    // last price line
+    const last = candles[candles.length - 1];
+    const ly = Math.round(y(last.c)) + 0.5;
+    const lastColor = last.c >= last.o ? up : down;
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = lastColor;
+    ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(plotW, ly); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = lastColor;
+    ctx.fillRect(plotW + 2, ly - 9, padR - 4, 18);
+    ctx.fillStyle = "#fff";
+    ctx.textAlign = "left";
+    ctx.fillText(px(last.c), plotW + 8, ly + 4);
+
+    // crosshair
+    if (hoverX !== null && hoverX < plotW) {
+      const i = Math.floor((hoverX - x0) / slot);
+      const c = candles[i];
+      if (c) {
+        const cx = x0 + i * slot + slot / 2;
+        ctx.strokeStyle = css("--faint");
+        ctx.beginPath(); ctx.moveTo(Math.round(cx) + 0.5, padT); ctx.lineTo(Math.round(cx) + 0.5, volTop + volH); ctx.stroke();
+        info.textContent = `${clock(c.t)}  O ${px(c.o)}  H ${px(c.h)}  L ${px(c.l)}  C ${px(c.c)}  V ${qty(c.v)}`;
+      }
+    }
+  }
+
+  function renderDepth() {
+    const { ctx, w, h } = setupCanvas(document.getElementById("depth"));
+    const { bids, asks } = symbolState(model.active).book;
+    ctx.font = "11px " + css("--mono");
+    if (!bids.length && !asks.length) {
+      ctx.fillStyle = css("--faint");
+      ctx.textAlign = "center";
+      ctx.fillText("Book is empty", w / 2, h / 2);
+      return;
+    }
+    const padB = 22, padT = 10;
+    let cum = 0;
+    const bidPts = bids.map(([p, q]) => [p, cum += q]);
+    cum = 0;
+    const askPts = asks.map(([p, q]) => [p, cum += q]);
+    const prices = bids.map(b => b[0]).concat(asks.map(a => a[0]));
+    let lo = Math.min(...prices), hi = Math.max(...prices);
+    if (hi === lo) { hi += 1; lo -= 1; }
+    const span = hi - lo;
+    lo -= span * 0.04; hi += span * 0.04;
+    const qmax = Math.max(1, bidPts.length ? bidPts[bidPts.length - 1][1] : 0, askPts.length ? askPts[askPts.length - 1][1] : 0);
+    const x = p => (p - lo) / (hi - lo) * w;
+    const y = q => padT + (1 - q / qmax) * (h - padT - padB);
+    const base = y(0);
+
+    function area(points, color, soft, leftward) {
+      if (!points.length) return;
+      ctx.beginPath();
+      ctx.moveTo(x(points[0][0]), base);
+      let prevY = base;
+      for (const [p, q] of points) {
+        ctx.lineTo(x(p), prevY);
+        ctx.lineTo(x(p), y(q));
+        prevY = y(q);
+      }
+      ctx.lineTo(leftward ? 0 : w, prevY);
+      ctx.lineTo(leftward ? 0 : w, base);
+      ctx.closePath();
+      ctx.fillStyle = soft; ctx.fill();
+      ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+    area(bidPts, css("--up"), css("--up-soft"), true);
+    area(askPts, css("--down"), css("--down-soft"), false);
+
+    ctx.fillStyle = css("--muted");
+    ctx.textAlign = "center";
+    for (const t of niceTicks(lo, hi, 6)) {
+      const tx = x(t);
+      if (tx > 24 && tx < w - 24) ctx.fillText(px(Math.round(t)), tx, h - 6);
+    }
+    document.getElementById("depthInfo").textContent = `cumulative size, max ${qty(qmax)}`;
+  }
+
+  window.addEventListener("resize", () => { dirty.chart = dirty.depth = true; schedule(); });
+
+  render();
+  pollServerStats();
+  connect();
+})();
+</script>
+</body>
+</html>

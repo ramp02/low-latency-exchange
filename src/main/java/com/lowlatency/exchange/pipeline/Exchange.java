@@ -56,6 +56,7 @@ public final class Exchange implements AutoCloseable {
     private final GatedListener[] listeners;
     private final CommandApplier applier;
     private final LongSupplier clock;
+    private final BatchHook batchHook;
 
     private volatile State state = State.NEW;
     private Disruptor<Command> disruptor;
@@ -71,8 +72,18 @@ public final class Exchange implements AutoCloseable {
     }
 
     public Exchange(ExchangeConfig config, IntFunction<ExecutionListener> listenerFactory, LongSupplier clock) {
+        this(config, listenerFactory, clock, BatchHook.NONE);
+    }
+
+    /**
+     * @param batchHook called on the matching thread once after recovery and at the end of every
+     *                  batch, for consumers such as market data that want a consistent view of the books
+     */
+    public Exchange(ExchangeConfig config, IntFunction<ExecutionListener> listenerFactory, LongSupplier clock,
+                    BatchHook batchHook) {
         this.config = config;
         this.clock = clock;
+        this.batchHook = batchHook;
         List<Instrument> instruments = config.instruments();
         this.listeners = new GatedListener[instruments.size()];
         for (Instrument instrument : instruments) {
@@ -99,6 +110,7 @@ public final class Exchange implements AutoCloseable {
         for (GatedListener listener : listeners) {
             listener.open();
         }
+        batchHook.onStart(engines);
 
         journal = new JournalWriter(directory, recovery.nextSegmentIndex(), config.segmentSizeBytes(), config.fsync());
         sequencer = new SequencerStage(journal, clock, recovery.lastSequence());
@@ -106,7 +118,12 @@ public final class Exchange implements AutoCloseable {
         disruptor = new Disruptor<>(Command::new, config.ringBufferSize(), DaemonThreadFactory.INSTANCE,
                 ProducerType.MULTI, waitStrategy);
         disruptor.setDefaultExceptionHandler(new FailStop());
-        matchingStage = (command, sequence, endOfBatch) -> applier.apply(command);
+        matchingStage = (command, sequence, endOfBatch) -> {
+            applier.apply(command);
+            if (endOfBatch) {
+                batchHook.onBatchEnd(engines);
+            }
+        };
         disruptor.handleEventsWith(sequencer).then(matchingStage);
         ringBuffer = disruptor.start();
         state = State.RUNNING;

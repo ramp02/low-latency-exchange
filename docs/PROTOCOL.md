@@ -142,3 +142,27 @@ Client 7 buys 10 at 100 on symbol 0 (hex, spaces added for readability):
 ```
 
 In Python: `struct.pack(">Hbqibbbqqq", 40, 2, 1, 0, 0, 0, 0, 100, 0, 10)`
+
+## Market data (WebSocket)
+
+Market data is published separately from order entry, as JSON over a WebSocket at
+`ws://host:8080/ws`. It is read-only: anything a client sends is ignored.
+
+Every frame is a JSON array of messages. The first frame after connecting is a full snapshot (the
+symbol list, then book, trades, candles and stats for every symbol). After that, one frame is sent
+every 50 ms holding everything that changed since the previous one.
+
+| `type` | Fields | Notes |
+|---|---|---|
+| `symbols` | `decimals`, `candleMillis`, `symbols: [{id, name}]` | Prices are integer ticks; divide by 10^`decimals` to display |
+| `book` | `symbol`, `bids: [[price, qty], ...]`, `asks: [[price, qty], ...]` | Top 10 levels per side, best first. Replaces the previous book |
+| `trades` | `symbol`, `trades: [{id, time, side, price, qty}, ...]` | Newest first. `side` is the aggressor's side. De-duplicate by `id` |
+| `candles` | `symbol`, `candles: [{t, o, h, l, c, v}, ...]` | `t` is the bucket start in epoch ms. Upsert by `t` |
+| `stats` | `symbol`, `trades`, `volume`, and once traded: `last`, `open`, `high`, `low`, `vwap` | Since the server started |
+
+A message in the snapshot may be repeated in the next update; the de-duplication rules above make
+that harmless. If a client's connection cannot keep up, updates are skipped for it rather than
+queued, and the next book message brings it back in line.
+
+HTTP endpoints return the same JSON: `GET /api/symbols`, `GET /api/book/{symbolId}`, and
+`GET /api/stats` (stats for every symbol plus `droppedUpdates` and `clients`).

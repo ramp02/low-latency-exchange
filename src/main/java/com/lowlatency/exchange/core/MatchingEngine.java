@@ -418,6 +418,22 @@ public final class MatchingEngine {
         return result;
     }
 
+    /**
+     * Copies up to {@code maxLevels} levels, best first, into caller-owned arrays and returns how
+     * many were written. Allocates nothing, so market data can snapshot the book from the matching
+     * thread without creating garbage.
+     */
+    public int depthInto(Side side, int maxLevels, long[] prices, long[] quantities) {
+        BookSide book = sideOf(side);
+        int count = 0;
+        for (PriceLevel level = book.best(); level != null && count < maxLevels; level = book.nextLevel(level)) {
+            prices[count] = level.price;
+            quantities[count] = level.totalQuantity;
+            count++;
+        }
+        return count;
+    }
+
     /** Every resting order on one side, in the exact order it would be filled. */
     public List<OrderView> restingOrders(Side side) {
         BookSide book = sideOf(side);

@@ -6,14 +6,22 @@ import com.lowlatency.exchange.core.OrderType;
 import com.lowlatency.exchange.core.RejectReason;
 import com.lowlatency.exchange.core.Side;
 
+import java.util.function.IntFunction;
+
 /** Sends every event to two listeners, first then second. */
-final class TeeListener implements ExecutionListener {
+public final class TeeListener implements ExecutionListener {
     private final ExecutionListener first;
     private final ExecutionListener second;
 
-    TeeListener(ExecutionListener first, ExecutionListener second) {
+    public TeeListener(ExecutionListener first, ExecutionListener second) {
         this.first = first;
         this.second = second;
+    }
+
+    /** Combines two per-symbol listener factories so every symbol's events reach both. */
+    public static IntFunction<ExecutionListener> both(IntFunction<ExecutionListener> first,
+                                                      IntFunction<ExecutionListener> second) {
+        return symbolId -> new TeeListener(first.apply(symbolId), second.apply(symbolId));
     }
 
     @Override

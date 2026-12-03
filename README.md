@@ -2,10 +2,13 @@
 
 An electronic stock exchange built from scratch in Java: a single-threaded, allocation-free
 matching engine behind an LMAX Disruptor pipeline, a write-ahead journal for crash recovery,
-pre-trade risk checks, and a Netty TCP gateway speaking a compact binary protocol.
+pre-trade risk checks, a Netty TCP gateway speaking a compact binary protocol, and a live market
+data feed with a web dashboard.
 
-> **Status:** Stage 3 of 6 complete: matching engine, journal and recovery, risk checks, TCP gateway.
-> Next: market data feed and a live web dashboard.
+> **Status:** Stage 4 of 6 complete: matching engine, journal and recovery, risk checks, TCP gateway,
+> market data and dashboard. Next: Python trading bots, a leaderboard and a SQL trade ledger.
+
+![Live dashboard](docs/dashboard.png)
 
 ## What works today
 
@@ -26,6 +29,13 @@ pre-trade risk checks, and a Netty TCP gateway speaking a compact binary protoco
 - Logon with one session per client, strict validation, malformed input closes the connection
 - Cancel-on-disconnect: a dropped connection cancels all of that client's orders
 - Client order IDs are per client, mapped to global IDs with no lookup table
+
+**Market data**
+- Live feed over WebSocket: top 10 levels per side, trade tape, 5 second OHLCV candles, session stats (open, high, low, VWAP, volume)
+- Published from the matching thread through a second ring buffer that never blocks it: if the feed falls behind, updates are dropped and counted, never queued without limit
+- Conflation: one book snapshot per symbol per matching batch, however many orders the batch held
+- Web dashboard (no frameworks, no CDN): candlestick and volume chart, order book ladder with depth bars, depth chart, trade tape
+- REST endpoints: `/api/symbols`, `/api/book/{id}`, `/api/stats`
 
 **Durability**
 - Write-ahead journal with CRC32C per record, group commit and optional fsync
@@ -52,6 +62,14 @@ pre-trade risk checks, and a Netty TCP gateway speaking a compact binary protoco
       |
       v
  OutboundRouter   encode, find the owner's connection, hand the write to its I/O thread
+      +
+ MarketDataPublisher   trades now, dirty books snapshotted at end of batch
+      |  tryNext(): never blocks the matching thread; full ring = drop + count
+      v
+ [ market data ring buffer ] -> MarketDataState (book, tape, candles, stats)
+      |
+      v
+ MarketDataServer (Netty HTTP + WebSocket)   snapshot on connect, then one batched frame every 50 ms
 ```
 
 Inside each matching engine:
@@ -73,13 +91,15 @@ Inside each matching engine:
 | **Group commit** | One write (and one fsync, if enabled) per batch instead of per command keeps durability affordable under load. |
 | **`clientId << 32 \| clientOrderId`** | Global order IDs without a mapping table; the owner of any event is found with one shift. |
 | **Mass cancel journaled before the session is released** | A client that reconnects can never have new orders sequenced ahead of the cancel of its old ones. |
+| **Market data never back-pressures matching** | Trading must not slow down because a browser is slow. A separate ring with `tryNext()` means the worst case is a dropped update, and a dropped book snapshot is retried at the next batch end. |
+| **Conflate books, push on a timer** | A busy book changes thousands of times a second; a screen needs about 20 frames. Snapshotting once per batch and pushing every 50 ms keeps the feed cheap at any load. |
 | **Prices are `long` ticks** | Floating-point prices cause rounding errors, which is unacceptable for money. |
 | **Array of price levels indexed by tick** | Finding a price level is one array access, rather than an O(log n) tree lookup. |
 | **Intrusive doubly linked lists + object pool** | O(1) cancel and no garbage on the hot path, so no GC pauses spiking latency. |
 
 ## Testing
 
-**622 tests**, all passing:
+**638 tests**, all passing:
 
 - **Matching engine (444):** every rule and edge case, plus 300 randomised differential runs
   (600,000 requests) against a deliberately simple
@@ -92,6 +112,9 @@ Inside each matching engine:
   rebuilt correctly after a restart
 - **Gateway (15):** real TCP clients: trading between clients, all rejection paths, session rules,
   malformed input, cancel-on-disconnect, and 8 concurrent clients sending 4,000 orders
+- **Market data (16):** candles, stats, tape and JSON output; a full ring dropping updates without
+  blocking and then recovering; conflation; recovered books published on restart without replaying
+  old trades; and end to end: orders in over TCP, trades and books out over a real WebSocket and HTTP
 
 ## Build and run
 
@@ -100,11 +123,12 @@ Requires JDK 21 or newer.
 ```bash
 ./mvnw test                                # run the tests (mvnw.cmd on Windows)
 ./mvnw package -DskipTests                 # build target/exchange-server.jar
-java -jar target/exchange-server.jar 9000 journal
+java -jar target/exchange-server.jar 9000 journal 8080
 ```
 
-The server listens on port 9000 with three symbols (0 = ALPHA, 1 = BETA, 2 = GAMMA). Restart it with
-the same journal directory and every book comes back as it was.
+The server takes orders on port 9000 with three symbols (0 = ALPHA, 1 = BETA, 2 = GAMMA) and serves
+the dashboard at http://localhost:8080. Restart it with the same journal directory and every book
+comes back as it was.
 
 Minimal Python client:
 
@@ -123,6 +147,6 @@ s.sendall(struct.pack(">Hbqibbbqqq", 40, 2, 1, 0, 0, 0, 0, 100, 0, 10))    # buy
 | 1 | Order book + matching engine | ✅ |
 | 2 | Sequencer, write-ahead journal, crash recovery, deterministic replay | ✅ |
 | 3 | TCP gateway, binary protocol, pre-trade risk, self-trade prevention | ✅ |
-| 4 | Market data feed + live web dashboard | |
+| 4 | Market data feed + live web dashboard | ✅ |
 | 5 | Python trading bots + leaderboard; SQL trade ledger | |
 | 6 | JMH benchmarks, latency histograms, demo | |
