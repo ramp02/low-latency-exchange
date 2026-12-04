@@ -80,12 +80,14 @@ class LiveExchangeTest(unittest.TestCase):
         self.assertIn("matches the ledger: yes", output.getvalue())
 
         board = self.get("/api/leaderboard?limit=100")["leaderboard"]
-        # trend and mean-reversion bots need a warm-up, so in a short run not every bot has traded yet
+        # in a short run not every bot has traded yet: trend and mean-reversion bots need a warm-up,
+        # and fundamental bots trade only once the hidden fair value is about 30 bps from the market,
+        # which with seed 3 first happens about 4.5 s in, so in 6 s they trade in some runs only
         self.assertGreaterEqual(len(board), 8)
         self.assertEqual(0, sum(row["pnl"] for row in board))
         self.assertGreater(sum(row["fills"] for row in board), 200)
         names = {row["name"].split("-")[0] for row in board}
-        self.assertTrue({"MarketMaker", "Fundamental", "Noise"} <= names, names)
+        self.assertTrue({"MarketMaker", "Noise"} <= names, names)    # these two kinds trade from the start
 
         # crash and restart: the ledger reopens and the journal replay adds nothing twice
         self.stop_server()
