@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -117,6 +118,7 @@ class JournalTest {
         assertEquals(0, result.records());
         assertEquals(0, result.nextSegmentIndex());
         assertFalse(result.tornTail());
+        assertEquals(List.of(), result.emptySegments());
     }
 
     @ParameterizedTest
@@ -203,6 +205,121 @@ class JournalTest {
         write(1 << 20, newOrder(1, 1), newOrder(2, 2), newOrder(4, 4));
         assertThrows(CorruptJournalException.class, () -> JournalReader.read(dir, c -> {
         }));
+    }
+
+    private static void appendBytes(Path file, byte[] bytes) throws IOException {
+        Files.write(file, bytes, StandardOpenOption.APPEND);
+    }
+
+    @Test
+    void aCrashLeavesEveryFlushedRecordReadable() throws Exception {
+        int segmentSize = 4096; // 56 records each
+        Command[] commands = sequentialOrders(200);
+        List<String> expected = new ArrayList<>();
+        for (Command c : commands) {
+            expected.add(describe(c));
+        }
+        try (JournalWriter writer = new JournalWriter(dir, 0, segmentSize, false)) {
+            for (Command c : commands) {
+                writer.append(c);
+                writer.flush();
+            }
+            writer.awaitBackgroundTasks();
+            assertEquals(3, writer.segmentIndex());
+
+            // The files as a crash would leave them: the writer is still open.
+            JournalReader.Result crashed = JournalReader.read(dir, c -> {
+            });
+            assertEquals(200, crashed.records());
+            assertEquals(JournalFiles.segment(dir, 3), crashed.lastSegment());
+            assertEquals(segmentSize, Files.size(crashed.lastSegment()), "the active segment is reserved in full");
+            assertEquals(32L * CommandCodec.MAX_RECORD_LENGTH, crashed.validBytesInLast());
+            assertTrue(crashed.tornTail(), "the unused space must be cut off");
+            assertEquals(List.of(JournalFiles.segment(dir, 4)), crashed.emptySegments());
+            assertEquals(expected, readAll());
+        }
+        // Closed cleanly, the journal holds exactly its records: no unused space and no spare segment.
+        JournalReader.Result closed = JournalReader.read(dir, c -> {
+        });
+        assertEquals(200, closed.records());
+        assertFalse(closed.tornTail());
+        assertEquals(List.of(), closed.emptySegments());
+        assertEquals(4, JournalFiles.segments(dir).size());
+        assertEquals(expected, readAll());
+    }
+
+    @Test
+    void zerosAfterTheRecordsAreUnusedSpace() throws IOException {
+        write(500, sequentialOrders(50));
+        List<Path> segments = JournalFiles.segments(dir);
+        Path newest = segments.get(segments.size() - 1);
+        long newestSize = Files.size(newest);
+        appendBytes(segments.get(0), new byte[300]); // an older segment, never cut to size
+        appendBytes(newest, new byte[4096]);         // the segment being written, reserved in full
+        Path spare = JournalFiles.segment(dir, segments.size());
+        Files.write(spare, new byte[4096]);          // the next segment, created ahead of time
+        JournalReader.Result result = JournalReader.read(dir, c -> {
+        });
+        assertEquals(50, result.records());
+        assertEquals(newest, result.lastSegment());
+        assertEquals(newestSize, result.validBytesInLast());
+        assertTrue(result.tornTail());
+        assertEquals(List.of(spare), result.emptySegments());
+    }
+
+    @Test
+    void aRecordTornBeforeTheSpareSegmentIsATornTail() throws IOException {
+        write(1 << 20, sequentialOrders(3));
+        Path first = JournalFiles.segment(dir, 0);
+        long valid = Files.size(first);
+        appendBytes(first, Arrays.copyOf(Files.readAllBytes(first), 40)); // part of a record, then the crash
+        appendBytes(first, new byte[1000]);
+        Path spare = JournalFiles.segment(dir, 1);
+        Files.write(spare, new byte[1000]);
+        JournalReader.Result result = JournalReader.read(dir, c -> {
+        });
+        assertEquals(3, result.records());
+        assertTrue(result.tornTail());
+        assertEquals(first, result.lastSegment());
+        assertEquals(valid, result.validBytesInLast());
+        assertEquals(List.of(spare), result.emptySegments());
+    }
+
+    @Test
+    void zerosFollowedByMoreRecordsAreDamage() throws IOException {
+        write(500, sequentialOrders(50));
+        Path first = JournalFiles.segment(dir, 0);
+        byte[] bytes = Files.readAllBytes(first);
+        Arrays.fill(bytes, CommandCodec.MAX_RECORD_LENGTH, 2 * CommandCodec.MAX_RECORD_LENGTH, (byte) 0);
+        Files.write(first, bytes);
+        assertThrows(CorruptJournalException.class, () -> JournalReader.read(dir, c -> {
+        }));
+    }
+
+    @Test
+    void segmentsHoldingOnlyZerosAreEmpty() throws IOException {
+        Files.createDirectories(dir);
+        Files.write(JournalFiles.segment(dir, 0), new byte[4096]);
+        Files.write(JournalFiles.segment(dir, 1), new byte[0]);
+        JournalReader.Result result = JournalReader.read(dir, c -> {
+        });
+        assertEquals(0, result.records());
+        assertNull(result.lastSegment());
+        assertFalse(result.tornTail());
+        assertEquals(0, result.nextSegmentIndex());
+        assertEquals(List.of(JournalFiles.segment(dir, 0), JournalFiles.segment(dir, 1)), result.emptySegments());
+    }
+
+    @Test
+    void closedWriterRefusesMoreRecords() throws IOException {
+        JournalWriter writer = new JournalWriter(dir, 0, 1 << 20, false);
+        writer.append(newOrder(1, 1));
+        writer.close();
+        writer.close(); // a second close does nothing
+        assertThrows(IllegalStateException.class, () -> writer.append(newOrder(2, 2)));
+        assertThrows(IllegalStateException.class, writer::flush);
+        assertEquals(1, JournalReader.read(dir, c -> {
+        }).records());
     }
 
     @Test

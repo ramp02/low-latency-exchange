@@ -21,6 +21,7 @@ import com.lowlatency.exchange.risk.RiskTracker;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
@@ -119,6 +120,9 @@ public final class Exchange implements AutoCloseable {
                 channel.truncate(recovery.validBytesInLast());
                 channel.force(true);
             }
+        }
+        for (Path empty : recovery.emptySegments()) {
+            Files.delete(empty); // created ahead of time and never written: writing resumes in its place
         }
         for (GatedListener listener : listeners) {
             listener.open();

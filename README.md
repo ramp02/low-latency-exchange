@@ -7,7 +7,7 @@ data feed with a web dashboard, a SQL trade ledger, and a population of Python t
 compete on a live P&L leaderboard.
 
 **13.2 million orders/s** through the matching engine with **zero allocation** per order, a full
-pipeline (sequencing, journal, risk, matching) at **9 µs median latency under 500,000 orders/s**, and
+pipeline (sequencing, journal, risk, matching) at **0.7 µs median latency under 500,000 orders/s**, and
 **296 µs median wire to wire over TCP at 50,000 orders/s**, all measured with JMH and
 coordinated-omission-corrected HdrHistogram on a 4-core laptop. [Benchmarks and caveats](docs/BENCHMARKS.md).
 
@@ -62,7 +62,7 @@ coordinated-omission-corrected HdrHistogram on a 4-core laptop. [Benchmarks and 
 - `run_bots.py` starts 12 of them, each with its own TCP session, and checks at the end that every bot's own fill count matches the ledger and that P&L sums to zero across participants
 
 **Durability**
-- Write-ahead journal with CRC32C per record, group commit and optional fsync
+- Write-ahead journal in memory-mapped segments, with CRC32C per record, group commit and optional fsync
 - Crash recovery: the journal is replayed on start, rebuilding books *and* risk state exactly
 - Deterministic replay: the journal reproduces a live session event for event
 
@@ -76,21 +76,32 @@ coordinated-omission-corrected HdrHistogram on a 4-core laptop. [Benchmarks and 
 | One engine call | p50 0.1 µs, p99 0.3 µs, p99.99 1.1 µs |
 | Journal encode + CRC32C, JMH | 28 ns per command |
 | Full pipeline throughput | 2.3 to 3.9M commands/s (sequencer + journal + risk + engine) |
-| Full pipeline @ 500k orders/s | p50 9.1 µs, p90 27 µs |
+| Full pipeline @ 500k orders/s | p50 0.7 µs, p90 1.2 µs (median 9.9 µs before the journal was memory-mapped) |
 | TCP round trip @ 50k orders/s | p50 296 µs, p90 551 µs, p99 1.0 ms |
+| Journal batch on the laptop's hard disk, 500/s for 60 s | p50 0.7 µs, p99 19 µs, max 5.5 ms (with `write` before the fix: p99 492 ms, max 953 ms) |
 
 Load is offered at a fixed rate and every order is timed from when it was *scheduled* to be sent,
 so stalls are charged to every order they delay (no coordinated omission). The tails (p99 and up)
 on this Windows laptop are dominated by OS scheduling jitter and vary between runs; the
 [benchmark write-up](docs/BENCHMARKS.md) has the full tables, raw histograms and caveats.
 
-**What benchmarking found.** Two real problems that every test had passed:
+**What benchmarking and the trading bots found.** Three real problems that every test had passed:
 - A **250 ms stall every 256 MB of journal**: rolling to a new segment fsynced the old one on the
   sequencer thread. Moved to a background thread: p99 at 500k orders/s went from 162 ms to 0.14 ms.
 - The gateway **flushed every response separately** (one cross-thread task and one system call per
   message), so one connection could not sustain 50k orders/s. Responses now go through a lock-free
   queue per connection, drained and flushed once per batch: from falling seconds behind to a
   296 µs median.
+- **Pauses of up to 1.8 s, several times a minute, under the 12 trading bots.** With the journal on
+  the laptop's hard disk, Windows sometimes held a 72-byte journal `write` for over a second, and the
+  sequencer makes that call before anything is matched. Java Flight Recorder pointed at the call; a
+  small test program showed it happens on the hard disk and not the SSD. The journal now copies each
+  batch into a memory-mapped segment that is already faulted in (no system call), and a background
+  thread does everything that waits for the disk. Under the same bot load, a probe order's p99 round
+  trip went from 472 ms to 2.2 ms and its worst from 857 ms to 14 ms; round trips over 100 ms went
+  from 239 in four minutes to none. The same change took the pipeline's median latency on the SSD
+  from 9.9 µs to 0.7 µs, because every batch had been waiting for a system call.
+  [The investigation](docs/BENCHMARKS.md#4-a-pause-the-trading-bots-found).
 
 ## Architecture
 
@@ -144,7 +155,8 @@ Inside each matching engine:
 | **Risk on the matching thread** | Risk state depends only on the command stream, so replay rebuilds it exactly with no separate persistence, and checks never race with fills. |
 | **Disruptor ring buffer** | Pre-allocated slots and sequence counters instead of a locked queue; producers never allocate. |
 | **Journal before matching** | If the process dies, every command the engine acted on is on disk, so nothing is lost or double-applied. |
-| **Group commit** | One write (and one fsync, if enabled) per batch instead of per command keeps durability affordable under load. |
+| **Group commit** | One copy into the journal (and one fsync, if enabled) per batch instead of per command keeps durability affordable under load. |
+| **Memory-mapped journal, disk work in the background** | A `write` to the laptop's hard disk sometimes blocked for over a second, and every order waited behind it. Copying a batch into a segment that is already mapped and faulted in never waits for the disk; creating, forcing and trimming segments happen on a background thread. |
 | **`clientId << 32 \| clientOrderId`** | Global order IDs without a mapping table; the owner of any event is found with one shift. |
 | **Mass cancel journaled before the session is released** | A client that reconnects can never have new orders sequenced ahead of the cancel of its old ones. |
 | **Market data never back-pressures matching** | Trading must not slow down because a browser is slow. A separate ring with `tryNext()` means the worst case is a dropped update, and a dropped book snapshot is retried at the next batch end. |
@@ -159,15 +171,18 @@ Inside each matching engine:
 
 ## Testing
 
-**647 Java tests and 32 Python tests**, all passing, run on every push by GitHub Actions:
+**655 Java tests and 32 Python tests**, all passing, run on every push by GitHub Actions:
 
 - **Matching engine (444):** every rule and edge case, plus 300 randomised differential runs
   (600,000 requests) against a deliberately simple
   [reference order book](src/test/java/com/lowlatency/exchange/core/ReferenceOrderBook.java),
   100 of them with three clients and self-trade prevention on
-- **Journal (20):** round trips, segment rolling, torn writes, flipped bits, sequence gaps
-- **Pipeline (117):** multi-threaded live sessions replayed and compared event for event, restart
-  and torn-tail recovery, and a race-condition regression test repeated 100 times
+- **Journal (26):** round trips, segment rolling, torn writes, flipped bits, sequence gaps, and the
+  files a crash leaves behind (reserved space and a spare segment, read while the writer is still open)
+- **Pipeline (119):** multi-threaded live sessions replayed and compared event for event, restart,
+  torn-tail recovery and recovery from the files of a running exchange, a race-condition regression
+  test repeated 100 times, and a Java Flight Recorder test that fails if journaling makes a single
+  write system call
 - **Risk (26):** every limit, exposure tracking through fills, cancels and modifies, and risk state
   rebuilt correctly after a restart
 - **Gateway (15):** real TCP clients: trading between clients, all rejection paths, session rules,
