@@ -11,6 +11,10 @@ pipeline (sequencing, journal, risk, matching) at **0.7 µs median latency under
 **296 µs median wire to wire over TCP at 50,000 orders/s**, all measured with JMH and
 coordinated-omission-corrected HdrHistogram on a 4-core laptop. [Benchmarks and caveats](docs/BENCHMARKS.md).
 
+A machine-learning client, [quantlab](https://github.com/ramp02/quant-research-platform), records
+this exchange's market data, learns to predict the next 5 seconds from it, and trades the
+predictions live against the exchange over its binary protocol.
+
 ![Live dashboard with 12 bots trading](docs/demo.gif)
 
 ## What works today
@@ -243,3 +247,7 @@ s.sendall(struct.pack(">Hbqibbbqqq", 40, 2, 1, 0, 0, 0, 0, 100, 0, 10))    # buy
 | 4 | Market data feed + live web dashboard | ✅ |
 | 5 | Python trading bots + leaderboard; SQL trade ledger | ✅ |
 | 6 | JMH benchmarks, latency histograms, demo | ✅ |
+
+## Licence
+
+[MIT](LICENSE)
