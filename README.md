@@ -175,7 +175,7 @@ Inside each matching engine:
 
 ## Testing
 
-**655 Java tests and 32 Python tests**, all passing, run on every push by GitHub Actions:
+**667 Java tests and 32 Python tests**, all passing, run on every push by GitHub Actions:
 
 - **Matching engine (444):** every rule and edge case, plus 300 randomised differential runs
   (600,000 requests) against a deliberately simple
@@ -189,11 +189,15 @@ Inside each matching engine:
   write system call
 - **Risk (26):** every limit, exposure tracking through fills, cancels and modifies, and risk state
   rebuilt correctly after a restart
-- **Gateway (15):** real TCP clients: trading between clients, all rejection paths, session rules,
-  malformed input, cancel-on-disconnect, and 8 concurrent clients sending 4,000 orders
-- **Market data (16):** candles, stats, tape and JSON output; a full ring dropping updates without
+- **Gateway (18):** real TCP clients: trading between clients, all rejection paths, session rules,
+  malformed input, cancel-on-disconnect, and 8 concurrent clients sending 4,000 orders; logons
+  over 127.0.0.1 and ::1, and a connection through the machine's own network address refused
+- **Market data (18):** candles, stats, tape and JSON output; a full ring dropping updates without
   blocking and then recovering; conflation; recovered books published on restart without replaying
-  old trades; and end to end: orders in over TCP, trades and books out over a real WebSocket and HTTP
+  old trades; end to end: orders in over TCP, trades and books out over a real WebSocket and HTTP;
+  and the dashboard reachable over both loopback addresses but not from the network
+- **Listening addresses and command line (7):** loopback only by default, `--bind` honoured, a bind
+  failing on its second address letting go of the first, and bad arguments refused with a usage line
 - **Ledger (9):** P&L, ranks and positions checked against hand calculations; 5,000 random orders with
   positions re-aggregated from the trades table in SQL; restarts that add nothing twice; a deleted
   database rebuilt row for row from the journal; HTTP endpoints and input validation
