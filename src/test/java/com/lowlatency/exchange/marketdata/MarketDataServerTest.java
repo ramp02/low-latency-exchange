@@ -5,6 +5,8 @@ import com.lowlatency.exchange.core.Side;
 import com.lowlatency.exchange.gateway.Gateway;
 import com.lowlatency.exchange.gateway.SessionRegistry;
 import com.lowlatency.exchange.gateway.client.GatewayClient;
+import com.lowlatency.exchange.net.BindAddresses;
+import com.lowlatency.exchange.net.Reach;
 import com.lowlatency.exchange.pipeline.Exchange;
 import com.lowlatency.exchange.pipeline.ExchangeConfig;
 import com.lowlatency.exchange.pipeline.Instrument;
@@ -14,6 +16,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -22,13 +26,16 @@ import java.net.http.WebSocket;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 
 import static com.lowlatency.exchange.marketdata.MarketDataPublisherTest.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Orders go in over the TCP gateway; market data comes out over HTTP and WebSocket. */
 class MarketDataServerTest {
@@ -115,6 +122,27 @@ class MarketDataServerTest {
         assertEquals(404, get("/api/book/7").statusCode());
         assertEquals(404, get("/api/book/x").statusCode());
         assertEquals(404, get("/nope").statusCode());
+    }
+
+    @Test
+    void byDefaultItListensOnThisMachinesLoopbackOnly() throws Exception {
+        List<InetSocketAddress> listening = server.listening();
+        assertEquals(BindAddresses.loopback(), listening.stream().map(InetSocketAddress::getAddress).toList());
+        for (InetSocketAddress address : listening) {        // the dashboard answers on 127.0.0.1 and [::1]
+            assertTrue(address.getAddress().isLoopbackAddress(), address.toString());
+            URI uri = new URI("http", null, address.getAddress().getHostAddress(), address.getPort(),
+                    "/api/symbols", null, null);
+            HttpResponse<String> response = http.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode(), uri.toString());
+        }
+    }
+
+    @Test
+    void byDefaultItCannotBeReachedThroughThisMachinesNetworkAddress() throws Exception {
+        Optional<InetAddress> network = Reach.networkAddress();
+        assumeTrue(network.isPresent(), "this machine has no network address to try");
+        assertFalse(Reach.reachable(network.get(), server.port()), "reached through " + network.get());
     }
 
     HttpResponse<String> get(String path) {

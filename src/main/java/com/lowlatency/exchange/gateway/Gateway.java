@@ -1,6 +1,7 @@
 package com.lowlatency.exchange.gateway;
 
 import com.lowlatency.exchange.core.ExecutionListener;
+import com.lowlatency.exchange.net.BindAddresses;
 import com.lowlatency.exchange.pipeline.Exchange;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
@@ -13,7 +14,9 @@ import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntFunction;
 
@@ -34,20 +37,28 @@ import java.util.function.IntFunction;
  * </pre>
  *
  * Usage: build the {@link Exchange} with {@link #routers(SessionRegistry)} as its listener factory,
- * start it, then start the gateway.
+ * start it, then start the gateway. It listens on this machine's loopback addresses unless given
+ * others (see {@link BindAddresses}): logon has no password, so a reachable port is an open one.
  */
 public final class Gateway implements AutoCloseable {
     private final Exchange exchange;
     private final SessionRegistry sessions;
+    private final List<InetAddress> addresses;
     private final int requestedPort;
     private final int ioThreads;
     private EventLoopGroup acceptor;
     private EventLoopGroup workers;
-    private Channel serverChannel;
+    private List<Channel> serverChannels = List.of();
 
+    /** A gateway that only programs on this machine can reach. */
     public Gateway(Exchange exchange, SessionRegistry sessions, int port, int ioThreads) {
+        this(exchange, sessions, BindAddresses.loopback(), port, ioThreads);
+    }
+
+    public Gateway(Exchange exchange, SessionRegistry sessions, List<InetAddress> addresses, int port, int ioThreads) {
         this.exchange = exchange;
         this.sessions = sessions;
+        this.addresses = List.copyOf(addresses);
         this.requestedPort = port;
         this.ioThreads = ioThreads;
     }
@@ -73,19 +84,29 @@ public final class Gateway implements AutoCloseable {
                                 new SessionHandler(exchange, sessions));
                     }
                 });
-        serverChannel = bootstrap.bind(requestedPort).sync().channel();
+        try {
+            serverChannels = BindAddresses.bind(bootstrap, addresses, requestedPort);
+        } catch (Exception e) {     // the port taken, say: let the event loops go too
+            close();
+            throw e;
+        }
     }
 
     /** The port actually bound (useful when started with port 0). */
     public int port() {
-        return ((InetSocketAddress) serverChannel.localAddress()).getPort();
+        return listening().get(0).getPort();
+    }
+
+    /** Every address and port it accepts connections on. */
+    public List<InetSocketAddress> listening() {
+        return serverChannels.stream().map(channel -> (InetSocketAddress) channel.localAddress()).toList();
     }
 
     /** Stops accepting connections and closes existing ones. */
     @Override
     public void close() throws InterruptedException {
-        if (serverChannel != null) {
-            serverChannel.close().sync();
+        for (Channel channel : serverChannels) {
+            channel.close().sync();
         }
         if (workers != null) {
             workers.shutdownGracefully(0, 2, TimeUnit.SECONDS).sync();

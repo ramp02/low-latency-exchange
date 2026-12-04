@@ -1,5 +1,6 @@
 package com.lowlatency.exchange.marketdata;
 
+import com.lowlatency.exchange.net.BindAddresses;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -35,6 +36,7 @@ import io.netty.util.concurrent.ScheduledFuture;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -64,6 +66,7 @@ public final class MarketDataServer implements AutoCloseable {
 
     private final MarketDataState state;
     private final LongSupplier droppedCounter;
+    private final List<InetAddress> addresses;
     private final int requestedPort;
     private final byte[] dashboard;
     private final ChannelGroup clients = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
@@ -73,12 +76,18 @@ public final class MarketDataServer implements AutoCloseable {
 
     private EventLoopGroup acceptor;
     private EventLoopGroup workers;
-    private Channel serverChannel;
+    private List<Channel> serverChannels = List.of();
     private ScheduledFuture<?> broadcaster;
 
+    /** A server that only programs on this machine can reach (see {@link BindAddresses}). */
     public MarketDataServer(MarketDataState state, LongSupplier droppedCounter, int port) {
+        this(state, droppedCounter, BindAddresses.loopback(), port);
+    }
+
+    public MarketDataServer(MarketDataState state, LongSupplier droppedCounter, List<InetAddress> addresses, int port) {
         this.state = state;
         this.droppedCounter = droppedCounter;
+        this.addresses = List.copyOf(addresses);
         this.requestedPort = port;
         this.dashboard = loadResource("/web/index.html");
     }
@@ -108,13 +117,23 @@ public final class MarketDataServer implements AutoCloseable {
                                 new WebSocketHandler());
                     }
                 });
-        serverChannel = bootstrap.bind(requestedPort).sync().channel();
+        try {
+            serverChannels = BindAddresses.bind(bootstrap, addresses, requestedPort);
+        } catch (Exception e) {     // the port taken, say: let the event loops go too
+            close();
+            throw e;
+        }
         broadcaster = workers.next().scheduleAtFixedRate(this::broadcast,
                 BROADCAST_MILLIS, BROADCAST_MILLIS, TimeUnit.MILLISECONDS);
     }
 
     public int port() {
-        return ((InetSocketAddress) serverChannel.localAddress()).getPort();
+        return listening().get(0).getPort();
+    }
+
+    /** Every address and port it accepts connections on. */
+    public List<InetSocketAddress> listening() {
+        return serverChannels.stream().map(channel -> (InetSocketAddress) channel.localAddress()).toList();
     }
 
     public int connectedClients() {
@@ -164,8 +183,8 @@ public final class MarketDataServer implements AutoCloseable {
             broadcaster.cancel(false);
         }
         clients.close().awaitUninterruptibly();
-        if (serverChannel != null) {
-            serverChannel.close().sync();
+        for (Channel channel : serverChannels) {
+            channel.close().sync();
         }
         if (workers != null) {
             workers.shutdownGracefully(0, 2, TimeUnit.SECONDS).sync();

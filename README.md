@@ -217,6 +217,10 @@ The server takes orders on port 9000 with three symbols (0 = ALPHA, 1 = BETA, 2 
 the dashboard and leaderboard at http://localhost:8080 and keeps the trade ledger in `ledger.db`.
 Restart it with the same journal directory and every book comes back as it was.
 
+Only programs on the same machine can connect: the server listens on 127.0.0.1 and ::1, not on the
+network. Logon has no password and nothing is encrypted, so anyone who could reach the order port
+could trade; add `--bind 0.0.0.0` (every IPv4 interface) only on a network you trust.
+
 Python tests: `python -m unittest discover -s bots/tests -t bots` (the live test needs the jar built).
 
 Benchmarks (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)):

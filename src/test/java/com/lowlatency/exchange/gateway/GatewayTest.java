@@ -15,6 +15,8 @@ import com.lowlatency.exchange.gateway.client.GatewayMessage.LogonAck;
 import com.lowlatency.exchange.gateway.client.GatewayMessage.LogonRejected;
 import com.lowlatency.exchange.gateway.client.GatewayMessage.Modified;
 import com.lowlatency.exchange.gateway.client.GatewayMessage.Rejected;
+import com.lowlatency.exchange.net.BindAddresses;
+import com.lowlatency.exchange.net.Reach;
 import com.lowlatency.exchange.pipeline.Exchange;
 import com.lowlatency.exchange.pipeline.ExchangeConfig;
 import com.lowlatency.exchange.pipeline.Instrument;
@@ -26,17 +28,22 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.EOFException;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.SocketException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** End-to-end tests over real TCP connections: client, gateway, pipeline, engine and back. */
 class GatewayTest {
@@ -297,5 +304,40 @@ class GatewayTest {
         }
         assertTrue(errors.isEmpty(), errors.toString());
         assertEquals(clientCount * ordersEach, answered.get());
+    }
+
+    @Test
+    void byDefaultItListensOnThisMachinesLoopbackOnly() throws IOException {
+        List<InetSocketAddress> listening = gateway.listening();
+        assertEquals(BindAddresses.loopback(), listening.stream().map(InetSocketAddress::getAddress).toList());
+        long clientId = 1;
+        for (InetSocketAddress address : listening) {        // 127.0.0.1, and ::1 where the machine has it
+            assertTrue(address.getAddress().isLoopbackAddress(), address.toString());
+            assertEquals(gateway.port(), address.getPort());
+            GatewayClient c = new GatewayClient(address.getAddress().getHostAddress(), address.getPort());
+            clients.add(c);
+            c.logon(clientId);
+            assertEquals(new LogonAck(clientId), next(c));
+            clientId++;
+        }
+    }
+
+    @Test
+    void byDefaultItCannotBeReachedThroughThisMachinesNetworkAddress() throws Exception {
+        Optional<InetAddress> network = Reach.networkAddress();
+        assumeTrue(network.isPresent(), "this machine has no network address to try");
+        assertFalse(Reach.reachable(network.get(), gateway.port()), "reached through " + network.get());
+    }
+
+    @Test
+    void itListensWhereItIsTold() throws Exception {
+        InetAddress ipv4 = InetAddress.getByName("127.0.0.1");
+        Gateway only = new Gateway(exchange, new SessionRegistry(), List.of(ipv4), 0, 1);
+        try {
+            only.start();
+            assertEquals(List.of(new InetSocketAddress(ipv4, only.port())), only.listening());
+        } finally {
+            only.close();
+        }
     }
 }
